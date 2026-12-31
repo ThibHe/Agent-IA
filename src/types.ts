@@ -1,0 +1,359 @@
+// ---------------------------------------------------------------------------
+// Modèles de données de JARVIS
+// ---------------------------------------------------------------------------
+
+export type AssetCategory =
+  | 'actions'
+  | 'etf'
+  | 'crypto'
+  | 'immobilier'
+  | 'scpi'
+  | 'epargne'
+  | 'autres';
+
+export const ASSET_CATEGORIES: AssetCategory[] = [
+  'actions',
+  'etf',
+  'crypto',
+  'immobilier',
+  'scpi',
+  'epargne',
+  'autres',
+];
+
+export interface Holding {
+  id: string;
+  name: string;
+  symbol: string;
+  category: AssetCategory;
+  quantity: number;
+  avgPrice: number;
+  currentPrice: number;
+  currency: 'EUR';
+  /** Date d'acquisition (facultative) : sert au rendement annualisé. */
+  purchaseDate?: string;
+  updatedAt: string;
+}
+
+export type LiabilityType = 'credit_immobilier' | 'credit_conso' | 'autre';
+
+export const LIABILITY_TYPE_META: Record<LiabilityType, string> = {
+  credit_immobilier: 'Crédit immobilier',
+  credit_conso: 'Crédit à la consommation',
+  autre: 'Autre dette',
+};
+
+export interface Liability {
+  id: string;
+  name: string;
+  type: LiabilityType;
+  balance: number;
+  monthlyPayment?: number;
+  rate?: number;
+}
+
+export type TransactionType =
+  | 'buy'
+  | 'sell'
+  | 'deposit'
+  | 'withdrawal'
+  | 'dividend'
+  | 'fee'
+  | 'split'
+  | 'other';
+
+export const TRANSACTION_TYPE_META: Record<TransactionType, { label: string; tone: 'neutral' | 'positive' | 'negative' | 'accent' }> = {
+  buy: { label: 'Achat', tone: 'accent' },
+  sell: { label: 'Vente', tone: 'neutral' },
+  deposit: { label: 'Versement', tone: 'positive' },
+  withdrawal: { label: 'Retrait', tone: 'negative' },
+  dividend: { label: 'Dividende', tone: 'positive' },
+  fee: { label: 'Frais', tone: 'negative' },
+  split: { label: 'Split', tone: 'neutral' },
+  other: { label: 'Autre', tone: 'neutral' },
+};
+
+export interface Transaction {
+  id: string;
+  date: string;
+  label: string;
+  type: TransactionType;
+  /** Montant positif en euros (sauf split : 0). */
+  amount: number;
+  holdingId: string | null;
+  /** Quantité pour un achat / une vente, ratio pour un split. */
+  quantity?: number;
+  unitPrice?: number;
+  note?: string;
+}
+
+export type SnapshotSource = 'capture' | 'manual' | 'import' | 'demo';
+
+export type Period = '1m' | '3m' | '6m' | '1y' | '5y' | 'max';
+
+export interface Snapshot {
+  id: string;
+  /** Format YYYY-MM-DD. */
+  date: string;
+  netWorth?: number | null;
+  portfolioValue?: number | null;
+  invested?: number | null;
+  note?: string;
+  source: SnapshotSource;
+}
+
+export interface FinanceData {
+  holdings: Holding[];
+  liabilities: Liability[];
+  transactions: Transaction[];
+  snapshots: Snapshot[];
+  /** Vrai tant que le jeu de démonstration (fictif) est affiché. */
+  demoMode: boolean;
+  sourceLabel?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Agenda
+// ---------------------------------------------------------------------------
+
+export type TaskPriority = 'high' | 'medium' | 'low';
+
+export const PRIORITY_META: Record<TaskPriority, string> = {
+  high: 'Haute',
+  medium: 'Moyenne',
+  low: 'Basse',
+};
+
+export interface AgendaEvent {
+  id: string;
+  title: string;
+  date: string;
+  startTime?: string;
+  endTime?: string;
+  location?: string;
+  description?: string;
+  /** Rappel en minutes avant l'événement. null = aucun rappel. */
+  reminderMinutes: number | null;
+}
+
+export interface TaskItem {
+  id: string;
+  title: string;
+  dueDate?: string;
+  priority: TaskPriority;
+  done: boolean;
+  notes?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Assistant IA
+// ---------------------------------------------------------------------------
+
+export type AiMode = 'general' | 'personnel' | 'finance' | 'recherche';
+
+export const AI_MODES: Record<AiMode, { label: string; description: string }> = {
+  general: { label: 'Général', description: 'Assistant polyvalent pour toutes vos questions.' },
+  personnel: { label: 'Personnel', description: 'Agenda, tâches, emails et organisation.' },
+  finance: { label: 'Finance', description: 'Patrimoine, investissements et analyses.' },
+  recherche: { label: 'Recherche', description: 'Informations, synthèses et comparaisons.' },
+};
+
+export type AiStatus = 'not_configured' | 'unverified' | 'connected' | 'error';
+
+export interface AiSettings {
+  /** Point de terminaison compatible OpenAI, sans slash final (ex. http://localhost:11434/v1). */
+  baseUrl: string;
+  model: string;
+  temperature: number;
+  status: AiStatus;
+  lastCheckedAt: string | null;
+  error: string | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: string;
+  mode: AiMode;
+  error?: boolean;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  mode: AiMode;
+  messages: ChatMessage[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ---------------------------------------------------------------------------
+// Actualités
+// ---------------------------------------------------------------------------
+
+export interface NewsSource {
+  id: string;
+  name: string;
+  url: string;
+  category: string;
+  enabled: boolean;
+}
+
+export interface NewsItem {
+  id: string;
+  title: string;
+  url: string;
+  sourceId: string;
+  sourceName: string;
+  category: string;
+  publishedAt: string | null;
+  summary: string;
+}
+
+export interface NewsState {
+  sources: NewsSource[];
+  items: NewsItem[];
+  favorites: string[];
+  lastFetchedAt: string | null;
+  errors: Record<string, string>;
+}
+
+// ---------------------------------------------------------------------------
+// Automatisations (webhooks n8n)
+// ---------------------------------------------------------------------------
+
+export interface AutomationRun {
+  id: string;
+  at: string;
+  status: 'success' | 'error';
+  durationMs: number;
+  message?: string;
+}
+
+export interface Automation {
+  id: string;
+  name: string;
+  description: string;
+  webhookUrl: string;
+  lastRunAt: string | null;
+  lastStatus: 'success' | 'error' | null;
+  history: AutomationRun[];
+}
+
+// ---------------------------------------------------------------------------
+// Paramètres
+// ---------------------------------------------------------------------------
+
+export type AccentId = 'rose' | 'cramoisi' | 'rubis';
+
+export const ACCENTS: Record<AccentId, { label: string; accent: string; bright: string; dark: string }> = {
+  rose: { label: 'Rouge JARVIS', accent: '225 29 72', bright: '255 23 68', dark: '127 29 29' },
+  cramoisi: { label: 'Cramoisi', accent: '185 28 28', bright: '239 68 68', dark: '127 29 29' },
+  rubis: { label: 'Rubis', accent: '190 18 60', bright: '251 113 133', dark: '136 19 55' },
+};
+
+export type WidgetId = 'appointments' | 'tasks' | 'emails' | 'news' | 'automations';
+
+export interface WidgetConfig {
+  id: WidgetId;
+  visible: boolean;
+  size: 'normal' | 'wide';
+}
+
+export const DEFAULT_WIDGETS: WidgetConfig[] = [
+  { id: 'appointments', visible: true, size: 'normal' },
+  { id: 'tasks', visible: true, size: 'normal' },
+  { id: 'emails', visible: true, size: 'normal' },
+  { id: 'news', visible: true, size: 'normal' },
+  { id: 'automations', visible: true, size: 'normal' },
+];
+
+export const WIDGET_LABELS: Record<WidgetId, string> = {
+  appointments: 'Prochains rendez-vous',
+  tasks: 'Tâches prioritaires',
+  emails: 'Emails importants',
+  news: 'Dernières actualités',
+  automations: 'Automatisations récentes',
+};
+
+export interface Settings {
+  assistantName: string;
+  tagline: string;
+  accent: AccentId;
+  density: 'comfortable' | 'compact';
+  reduceMotion: boolean;
+  ai: AiSettings;
+  finary: {
+    backendUrl: string;
+  };
+  rssProxyUrl: string;
+  notifications: {
+    browserEnabled: boolean;
+  };
+  dashboard: {
+    widgets: WidgetConfig[];
+  };
+}
+
+export interface FinaryConnection {
+  status: 'disconnected' | 'connected' | 'error';
+  lastSyncAt: string | null;
+  scopes: string[];
+  error: string | null;
+  authorizeUrl?: string | null;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  assistantName: 'JARVIS',
+  tagline: 'Votre centre de contrôle personnel.',
+  accent: 'rose',
+  density: 'comfortable',
+  reduceMotion: false,
+  ai: {
+    baseUrl: '',
+    model: '',
+    temperature: 0.4,
+    status: 'not_configured',
+    lastCheckedAt: null,
+    error: null,
+  },
+  finary: {
+    backendUrl: '',
+  },
+  rssProxyUrl: '',
+  notifications: {
+    browserEnabled: false,
+  },
+  dashboard: {
+    widgets: DEFAULT_WIDGETS,
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Sauvegarde
+// ---------------------------------------------------------------------------
+
+export interface BackupPayload {
+  app: 'jarvis';
+  version: 1;
+  exportedAt: string;
+  settings: Settings;
+  finance: FinanceData;
+  agenda: {
+    events: AgendaEvent[];
+    tasks: TaskItem[];
+  };
+  chat: {
+    conversations: Conversation[];
+    activeConversationId: string | null;
+  };
+  news: NewsState;
+  automations: Automation[];
+}
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  tone: 'success' | 'error' | 'info';
+}
