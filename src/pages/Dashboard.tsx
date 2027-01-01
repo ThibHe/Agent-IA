@@ -36,7 +36,6 @@ import {
   netWorthSeries,
   netWorthSummary,
   portfolioChange,
-  portfolioSeries,
   portfolioStats,
   type Period,
 } from '../lib/finance';
@@ -63,7 +62,7 @@ import {
   type WidgetConfig,
   type WidgetId,
 } from '../types';
-import { AllocationChart, EvolutionChart, Sparkline } from '../components/charts';
+import { AllocationChart, EvolutionChart } from '../components/charts';
 import { Badge, EmptyState } from '../components/ui';
 
 // ---------------------------------------------------------------------------
@@ -76,26 +75,24 @@ function KpiCard({
   value,
   tone = 'default',
   children,
-  footer,
   to,
-  linkLabel,
 }: {
   icon: LucideIcon;
   label: string;
   value: string;
   tone?: 'default' | 'positive' | 'negative';
   children?: ReactNode;
-  footer?: ReactNode;
   to?: string;
-  linkLabel?: string;
 }) {
-  const className = 'group relative flex h-full flex-col border-t border-white/[0.08] pt-6 transition-colors duration-500 hover:border-accent/50';
+  const className = 'group card relative flex h-full flex-col overflow-hidden p-5 transition-all duration-300 hover:border-accent/45 hover:bg-white/[0.045] focus-visible:ring-2 focus-visible:ring-accent/50';
   const body = (
     <>
       <div className="pointer-events-none absolute -inset-x-6 -top-8 h-36 rounded-full bg-accent/[0.07] opacity-0 blur-3xl transition-opacity duration-700 group-hover:opacity-100" aria-hidden="true" />
       <div className="relative flex items-center justify-between gap-3">
         <p className="section-kicker">{label}</p>
-        <Icon size={18} strokeWidth={1.6} className="shrink-0 text-muted/55 transition-all duration-500 group-hover:-translate-y-0.5 group-hover:text-accent-bright" aria-hidden="true" />
+        <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.03] text-muted/70 transition-colors duration-300 group-hover:text-accent-bright">
+          <Icon size={16} strokeWidth={1.7} aria-hidden="true" />
+        </span>
       </div>
       <p
         className={clsx(
@@ -106,18 +103,16 @@ function KpiCard({
         {value}
       </p>
       <div className="relative mt-3.5 text-xs leading-relaxed text-muted">{children}</div>
-      {footer && <div className="relative mt-auto pt-6">{footer}</div>}
       {to && (
-        <span className="relative mt-4 inline-flex items-center gap-1 self-start text-[11px] font-medium text-accent-bright opacity-80 transition-opacity duration-300 group-hover:opacity-100">
-          {linkLabel ?? 'Ouvrir'}
-          <ArrowUpRight size={12} aria-hidden="true" />
+        <span className="pointer-events-none absolute bottom-4 right-4 text-muted/40 transition-all duration-300 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent-bright" aria-hidden="true">
+          <ArrowUpRight size={15} />
         </span>
       )}
     </>
   );
   if (to) {
     return (
-      <Link to={to} className={`${className} rounded-t-none focus-visible:ring-2 focus-visible:ring-accent/50`} aria-label={linkLabel ? `${label} — ${linkLabel}` : label}>
+      <Link to={to} className={className} aria-label={label}>
         {body}
       </Link>
     );
@@ -655,7 +650,6 @@ export default function Dashboard() {
   const allocation = useMemo(() => assetAllocation(finance), [finance]);
   const allocationSum = useMemo(() => allocationTotal(allocation), [allocation]);
   const nwSeries = useMemo(() => netWorthSeries(finance, period, now), [finance, period, now]);
-  const pfSeries = useMemo(() => portfolioSeries(finance, period, now), [finance, period, now]);
   const nwChange = useMemo(() => netWorthChange(finance, period, now), [finance, period, now]);
   const pfChange = useMemo(() => portfolioChange(finance, period, now), [finance, period, now]);
   const periodLabel = PERIODS.find((item) => item.id === period)?.label ?? '';
@@ -797,14 +791,12 @@ export default function Dashboard() {
       )}
 
       {/* Indicateurs */}
-      <section aria-label="Indicateurs financiers" className="stagger grid gap-x-8 gap-y-10 sm:grid-cols-2 xl:grid-cols-4 xl:gap-x-12">
+      <section aria-label="Indicateurs financiers" className="stagger grid gap-5 sm:grid-cols-2 xl:grid-cols-4">
         <KpiCard
           icon={Landmark}
           label="Patrimoine net"
           value={hasData ? formatCurrency(summary.netWorth) : '—'}
           to="/patrimoine"
-          linkLabel="Voir le patrimoine"
-          footer={nwSeries.length >= 2 ? <Sparkline data={nwSeries} /> : <p className="text-[11px] text-muted/70">Aucun historique à tracer pour l’instant.</p>}
         >
           {hasData ? <ChangeLine change={nwChange} label={periodLabel} /> : <span>Saisissez vos actifs et crédits pour calculer votre patrimoine.</span>}
         </KpiCard>
@@ -814,8 +806,6 @@ export default function Dashboard() {
           label="Portefeuille d’investissements"
           value={finance.holdings.length > 0 ? formatCurrency(portfolio.value) : '—'}
           to="/patrimoine?vue=investissements"
-          linkLabel="Voir les investissements"
-          footer={pfSeries.length >= 2 ? <Sparkline data={pfSeries} /> : <p className="text-[11px] text-muted/70">Aucun historique de portefeuille à tracer.</p>}
         >
           {finance.holdings.length > 0 ? (
             <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
@@ -838,7 +828,6 @@ export default function Dashboard() {
           label="Dettes"
           value={finance.liabilities.length > 0 ? formatCurrency(summary.liabilities) : '—'}
           to="/patrimoine?vue=operations"
-          linkLabel="Voir les crédits"
         >
           {finance.liabilities.length > 0 ? (
             <span className="flex flex-col gap-1">
@@ -860,8 +849,6 @@ export default function Dashboard() {
           value={portfolio.performance !== null ? formatPercent(portfolio.performance) : '—'}
           tone={portfolio.performance === null ? 'default' : portfolio.performance >= 0 ? 'positive' : 'negative'}
           to="/patrimoine?vue=investissements"
-          linkLabel="Voir les investissements"
-          footer={nwSeries.length >= 2 ? <Sparkline data={nwSeries} tone={nwChange && nwChange.absolute < 0 ? 'negative' : nwChange && nwChange.absolute > 0 ? 'positive' : 'accent'} /> : <p className="text-[11px] text-muted/70">Ajoutez des relevés pour suivre la variation.</p>}
         >
           {portfolio.performance !== null ? (
             <span className="flex flex-col gap-1">
