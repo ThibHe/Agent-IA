@@ -1,0 +1,504 @@
+// ---------------------------------------------------------------------------
+// Backend local Finary pour JARVIS
+//
+// Rôle : connecter le site JARVIS au connecteur MCP officiel de Finary
+// (https://public-api.finary.com/mcp) avec OAuth + PKCE, en lecture seule.
+// Les jetons restent dans backend/.data/finary.json (ignoré par Git) et ne
+// sont jamais envoyés au navigateur.
+//
+// Lancement : bun run backend
+// Routes    : GET  /api/finary/status
+//             GET  /api/finary/authorize
+//             GET  /api/finary/callback
+//             POST /api/finary/sync
+//             GET  /api/finary/tools   (outils MCP + schémas, pour diagnostic)
+// ---------------------------------------------------------------------------
+
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
+
+const PORT = Number(process.env.FINARY_BACKEND_PORT ?? 8787);
+const PUBLIC_URL = (process.env.FINARY_BACKEND_URL ?? `http://localhost:${PORT}`).replace(/\/+$/, '');
+const REDIRECT_URI = `${PUBLIC_URL}/api/finary/callback`;
+
+const MCP_URL = 'https://public-api.finary.com/mcp';
+const CLERK_BASE = 'https://clerk.finary.com';
+const CLERK_AUTHORIZE = `${CLERK_BASE}/oauth/authorize`;
+const CLERK_TOKEN = `${CLERK_BASE}/oauth/token`;
+const CLERK_REGISTER = `${CLERK_BASE}/oauth/register`;
+const CLERK_REVOKE = `${CLERK_BASE}/oauth/token/revoke`;
+const SCOPE = 'openid profile email offline_access';
+
+const ALLOWED_ORIGINS = new Set([
+  'https://thibhe.github.io',
+  'http://127.0.0.1:5173',
+  'http://localhost:5173',
+  'http://127.0.0.1:4173',
+  'http://localhost:4173',
+]);
+
+const DATA_DIR = join(import.meta.dir, '.data');
+const DATA_FILE = join(DATA_DIR, 'finary.json');
+
+interface StoredTokens {
+  access_token: string;
+  refresh_token?: string;
+  expires_at?: number;
+  scope?: string;
+  token_type?: string;
+}
+
+interface Store {
+  clientId?: string;
+  tokens?: StoredTokens;
+  lastSyncAt?: string | null;
+  lastError?: string | null;
+  scopes?: string[];
+}
+
+function loadStore(): Store {
+  try {
+    if (existsSync(DATA_FILE)) return JSON.parse(readFileSync(DATA_FILE, 'utf8')) as Store;
+  } catch {
+    /* fichier illisible : on repart de zéro */
+  }
+  return {};
+}
+
+function saveStore(store: Store) {
+  mkdirSync(DATA_DIR, { recursive: true });
+  writeFileSync(DATA_FILE, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 });
+}
+
+let store = loadStore();
+
+function base64url(input: Uint8Array): string {
+  return Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function sha256(value: string): string {
+  return base64url(createHash('sha256').update(value).digest());
+}
+
+function json(data: unknown, status = 200, origin?: string | null): Response {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' };
+  if (origin && ALLOWED_ORIGINS.has(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+    headers['Vary'] = 'Origin';
+  }
+  return new Response(JSON.stringify(data), { status, headers });
+}
+
+function html(title: string, message: string): Response {
+  const body = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{font-family:system-ui,sans-serif;background:#0b0808;color:#f5e9e9;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}main{max-width:480px;padding:32px;border:1px solid #3a1d1d;border-radius:16px;background:#140d0d}h1{font-size:20px;margin:0 0 12px}p{margin:0;line-height:1.55;color:#cdb8b8}</style></head><body><main><h1>${title}</h1><p>${message}</p></main></body></html>`;
+  return new Response(body, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+
+// --- OAuth ------------------------------------------------------------------
+
+async function registerClient(): Promise<string> {
+  if (store.clientId) return store.clientId;
+  const response = await fetch(CLERK_REGISTER, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({
+      client_name: 'JARVIS',
+      redirect_uris: [REDIRECT_URI],
+      grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'],
+      token_endpoint_auth_method: 'none',
+      scope: SCOPE,
+    }),
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`Inscription du client OAuth refusée (${response.status}).`);
+  const data = JSON.parse(text) as { client_id?: string };
+  if (!data.client_id) throw new Error('Réponse d’inscription OAuth sans client_id.');
+  store.clientId = data.client_id;
+  saveStore(store);
+  return data.client_id;
+}
+
+const pendingAuth = new Map<string, { verifier: string; createdAt: number }>();
+
+async function buildAuthorizeUrl(): Promise<string> {
+  const clientId = await registerClient();
+  const state = base64url(randomBytes(32));
+  const verifier = base64url(randomBytes(48));
+  pendingAuth.set(state, { verifier, createdAt: Date.now() });
+  // Nettoyage des états expirés (> 30 min).
+  for (const [key, value] of pendingAuth) {
+    if (Date.now() - value.createdAt > 30 * 60 * 1000) pendingAuth.delete(key);
+  }
+  const params = new URLSearchParams({
+    response_type: 'code',
+    client_id: clientId,
+    redirect_uri: REDIRECT_URI,
+    scope: SCOPE,
+    state,
+    code_challenge: sha256(verifier),
+    code_challenge_method: 'S256',
+    resource: MCP_URL,
+    prompt: 'consent',
+  });
+  return `${CLERK_AUTHORIZE}?${params.toString()}`;
+}
+
+async function exchangeCode(code: string, verifier: string): Promise<StoredTokens> {
+  const clientId = await registerClient();
+  const body = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: REDIRECT_URI,
+    client_id: clientId,
+    code_verifier: verifier,
+    resource: MCP_URL,
+  });
+  const response = await fetch(CLERK_TOKEN, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body,
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(`Échange du code OAuth refusé (${response.status}) : ${text.slice(0, 200)}`);
+  const data = JSON.parse(text) as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; token_type?: string };
+  if (!data.access_token) throw new Error('Réponse OAuth sans access_token.');
+  return {
+    access_token: data.access_token,
+    refresh_token: data.refresh_token,
+    expires_at: data.expires_in ? Date.now() + data.expires_in * 1000 : undefined,
+    scope: data.scope,
+    token_type: data.token_type,
+  };
+}
+
+async function refreshTokens(): Promise<StoredTokens | null> {
+  if (!store.tokens?.refresh_token) return null;
+  const clientId = await registerClient();
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: store.tokens.refresh_token,
+    client_id: clientId,
+  });
+  const response = await fetch(CLERK_TOKEN, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+    body,
+  });
+  if (!response.ok) return null;
+  const data = (await response.json()) as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; token_type?: string };
+  if (!data.access_token) return null;
+  store.tokens = {
+    access_token: data.access_token,
+    refresh_token: data.refresh_token ?? store.tokens.refresh_token,
+    expires_at: data.expires_in ? Date.now() + data.expires_in * 1000 : undefined,
+    scope: data.scope ?? store.tokens.scope,
+    token_type: data.token_type ?? store.tokens.token_type,
+  };
+  saveStore(store);
+  return store.tokens;
+}
+
+async function getAccessToken(): Promise<string | null> {
+  if (!store.tokens?.access_token) return null;
+  if (store.tokens.expires_at && store.tokens.expires_at - Date.now() < 60_000) {
+    const refreshed = await refreshTokens();
+    if (!refreshed) return null;
+  }
+  return store.tokens?.access_token ?? null;
+}
+
+// --- Client MCP ---------------------------------------------------------------
+
+let rpcId = 0;
+let mcpSessionId: string | null = null;
+
+interface McpResponse {
+  jsonrpc: string;
+  id?: number | string;
+  result?: unknown;
+  error?: { code: number; message: string };
+}
+
+async function postRpc(token: string, payload: Record<string, unknown>, notification = false): Promise<{ body: McpResponse | null; contentType: string; status: number }> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json, text/event-stream',
+  };
+  if (mcpSessionId) headers['Mcp-Session-Id'] = mcpSessionId;
+  const response = await fetch(MCP_URL, { method: 'POST', headers, body: JSON.stringify(payload) });
+  const sessionHeader = response.headers.get('mcp-session-id');
+  if (sessionHeader) mcpSessionId = sessionHeader;
+  const contentType = response.headers.get('content-type') ?? '';
+  const text = await response.text();
+  if (notification) return { body: null, contentType, status: response.status };
+  let body: McpResponse | null = null;
+  if (contentType.includes('text/event-stream')) {
+    const dataLines = text
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trim())
+      .filter(Boolean);
+    for (let index = dataLines.length - 1; index >= 0; index -= 1) {
+      try {
+        const parsed = JSON.parse(dataLines[index]) as McpResponse;
+        if (parsed.id === payload.id) {
+          body = parsed;
+          break;
+        }
+      } catch {
+        /* ligne non JSON ignorée */
+      }
+    }
+  } else if (text.trim()) {
+    try {
+      body = JSON.parse(text) as McpResponse;
+    } catch {
+      body = null;
+    }
+  }
+  return { body, contentType, status: response.status };
+}
+
+async function mcpCall(token: string, method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+  rpcId += 1;
+  const id = rpcId;
+  const { body, status } = await postRpc(token, { jsonrpc: '2.0', id, method, params });
+  if (!body) {
+    if (status === 401) throw new Error('Jeton Finary refusé (401). Refaites la connexion.');
+    throw new Error(`Réponse MCP vide (HTTP ${status}).`);
+  }
+  if (body.error) throw new Error(`Erreur MCP ${body.error.code} : ${body.error.message}`);
+  return body.result;
+}
+
+async function mcpHandshake(token: string): Promise<void> {
+  mcpSessionId = null;
+  await mcpCall(token, 'initialize', {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name: 'JARVIS', version: '1.0.0' },
+  });
+  await postRpc(token, { jsonrpc: '2.0', method: 'notifications/initialized' }, true);
+}
+
+interface McpTool {
+  name: string;
+  description?: string;
+  inputSchema?: unknown;
+}
+
+async function listTools(token: string): Promise<McpTool[]> {
+  await mcpHandshake(token);
+  const result = (await mcpCall(token, 'tools/list', {})) as { tools?: McpTool[] } | undefined;
+  return result?.tools ?? [];
+}
+
+async function callTool(token: string, name: string, args: Record<string, unknown> = {}): Promise<unknown> {
+  const result = (await mcpCall(token, 'tools/call', { name, arguments: args })) as
+    | { content?: Array<{ type?: string; text?: string }>; structuredContent?: unknown; isError?: boolean }
+    | undefined;
+  if (!result) return null;
+  if (result.structuredContent !== undefined) return result.structuredContent;
+  const texts = (result.content ?? []).filter((item) => item.type === 'text' && typeof item.text === 'string').map((item) => item.text as string);
+  if (texts.length === 0) return null;
+  try {
+    return JSON.parse(texts.join('\n'));
+  } catch {
+    return texts.join('\n');
+  }
+}
+
+// --- Synchronisation vers le modèle JARVIS ------------------------------------
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function num(value: unknown): number {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value.replace(',', '.')) : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function str(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+// Correspondance entre les catégories Finary et celles de JARVIS.
+function mapCategory(raw: unknown): string {
+  const value = String(raw ?? '').toLowerCase();
+  if (/crypto/.test(value)) return 'crypto';
+  if (/etf|tracker/.test(value)) return 'etf';
+  if (/action|stock|equity/.test(value)) return 'actions';
+  if (/scpi|immobilier|real.?estate|property/.test(value)) return 'immobilier';
+  if (/fonds|fund|private.?equity|pea|assurance|av\b/.test(value)) return 'fonds';
+  if (/obligation|bond/.test(value)) return 'obligations';
+  if (/épargne|epargne|cash|liquid/.test(value)) return 'epargne';
+  if (/mat[eè]re|metal|or\b|gold|commodit/.test(value)) return 'matieres_premieres';
+  return 'autres';
+}
+
+function mapTransactionType(raw: unknown): string {
+  const value = String(raw ?? '').toLowerCase();
+  if (/dividend/.test(value)) return 'dividend';
+  if (/split/.test(value)) return 'split';
+  if (/fee|frais/.test(value)) return 'fee';
+  if (/withdraw|retrait|sell|vente/.test(value)) return 'withdrawal';
+  if (/buy|achat|purchase/.test(value)) return 'purchase';
+  return 'deposit';
+}
+
+function toISODate(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const match = value.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : null;
+}
+
+async function buildSyncPayload(token: string): Promise<Record<string, unknown>> {
+  await mcpHandshake(token);
+  const tools = await listTools(token);
+  const names = new Set(tools.map((tool) => tool.name));
+  const raw: Record<string, unknown> = {};
+  for (const name of ['get_portfolio_overview', 'accounts', 'holdings', 'get_net_worth', 'net_worth', 'transactions']) {
+    if (names.has(name)) raw[name] = await callTool(token, name, {});
+  }
+  return {
+    tools: tools.map((tool) => ({ name: tool.name, inputSchema: tool.inputSchema })),
+    raw,
+  };
+}
+
+// --- Serveur HTTP -------------------------------------------------------------
+
+function corsHeaders(origin: string): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Private-Network': 'true',
+    Vary: 'Origin',
+    'Access-Control-Max-Age': '600',
+  };
+}
+
+const server = Bun.serve({
+  port: PORT,
+  hostname: '127.0.0.1',
+  async fetch(request) {
+    const url = new URL(request.url);
+    const origin = request.headers.get('origin');
+    const allowed = origin && ALLOWED_ORIGINS.has(origin) ? corsHeaders(origin) : {};
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: allowed });
+    }
+
+    const withCors = (response: Response): Response => {
+      if (origin && ALLOWED_ORIGINS.has(origin)) {
+        for (const [key, value] of Object.entries(corsHeaders(origin))) {
+          if (key !== 'Access-Control-Allow-Methods' && key !== 'Access-Control-Allow-Headers' && key !== 'Access-Control-Max-Age' && key !== 'Access-Control-Allow-Private-Network') {
+            response.headers.set(key, value);
+          }
+        }
+        response.headers.set('Access-Control-Allow-Origin', origin);
+      }
+      return response;
+    };
+
+    try {
+      if (url.pathname === '/api/finary/status' && request.method === 'GET') {
+        const connected = Boolean(store.tokens?.refresh_token || store.tokens?.access_token);
+        const payload = {
+          connected,
+          lastSyncAt: store.lastSyncAt ?? null,
+          scopes: store.scopes ?? (store.tokens?.scope ? store.tokens.scope.split(' ') : []),
+          authorizeUrl: connected ? null : `${PUBLIC_URL}/api/finary/authorize`,
+          error: store.lastError ?? null,
+        };
+        return withCors(json(payload));
+      }
+
+      if (url.pathname === '/api/finary/authorize' && request.method === 'GET') {
+        const target = await buildAuthorizeUrl();
+        return Response.redirect(target, 302);
+      }
+
+      if (url.pathname === '/api/finary/callback' && request.method === 'GET') {
+        const error = url.searchParams.get('error');
+        if (error) {
+          return html('Connexion Finary refusée', `Finary a refusé l’autorisation : ${error}. Vous pouvez fermer cet onglet et réessayer.`);
+        }
+        const code = url.searchParams.get('code');
+        const state = url.searchParams.get('state');
+        if (!code || !state || !pendingAuth.has(state)) {
+          return html('Connexion Finary impossible', 'Le paramètre de sécurité est manquant ou expiré. Recommencez depuis la page Finary de JARVIS.');
+        }
+        const pending = pendingAuth.get(state);
+        pendingAuth.delete(state);
+        if (!pending) return html('Connexion Finary impossible', 'Session d’autorisation introuvable.');
+        try {
+          store.tokens = await exchangeCode(code, pending.verifier);
+          store.lastError = null;
+          store.scopes = (store.tokens.scope ?? '').split(' ').filter(Boolean);
+          saveStore(store);
+          return html('Connexion Finary réussie', 'L’accès en lecture seule est autorisé. Vous pouvez fermer cet onglet, puis cliquer sur « Vérifier le statut » dans JARVIS.');
+        } catch (err) {
+          store.lastError = err instanceof Error ? err.message : 'Erreur inconnue';
+          saveStore(store);
+          return html('Connexion Finary impossible', store.lastError);
+        }
+      }
+
+      if (url.pathname === '/api/finary/sync' && request.method === 'POST') {
+        const token = await getAccessToken();
+        if (!token) return withCors(json({ error: 'Finary n’est pas connecté.' }, 401));
+        const result = await buildSyncPayload(token);
+        return withCors(json(result));
+      }
+
+      if (url.pathname === '/api/finary/tools' && request.method === 'GET') {
+        const token = await getAccessToken();
+        if (!token) return withCors(json({ error: 'Finary n’est pas connecté.' }, 401));
+        const tools = await listTools(token);
+        return withCors(json({ tools }));
+      }
+
+      if (url.pathname === '/api/finary/disconnect' && request.method === 'POST') {
+        const refresh = store.tokens?.refresh_token;
+        const clientId = store.clientId;
+        store.tokens = undefined;
+        store.scopes = [];
+        store.lastError = null;
+        saveStore(store);
+        if (refresh && clientId) {
+          try {
+            await fetch(CLERK_REVOKE, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: new URLSearchParams({ token: refresh, client_id: clientId }),
+            });
+          } catch {
+            /* révocation facultative */
+          }
+        }
+        return withCors(json({ ok: true }));
+      }
+
+      return json({ error: 'Route inconnue.' }, 404, origin);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Erreur inconnue';
+      if (url.pathname === '/api/finary/status' && request.method === 'GET') {
+        store.lastError = message;
+        saveStore(store);
+        return withCors(json({ connected: false, lastSyncAt: store.lastSyncAt ?? null, scopes: [], authorizeUrl: `${PUBLIC_URL}/api/finary/authorize`, error: message }));
+      }
+      return withCors(json({ error: message }, 500));
+    }
+  },
+});
+
+console.log(`Backend Finary local prêt sur ${PUBLIC_URL}`);
+console.log(`Autorisation : ${PUBLIC_URL}/api/finary/authorize`);
+console.log('Jetons stockés dans backend/.data/finary.json (hors Git).');

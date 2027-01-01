@@ -390,12 +390,12 @@ export default function Finary() {
                 className="input"
                 value={backendDraft}
                 onChange={(event) => setBackendDraft(event.target.value)}
-                placeholder="https://mon-backend.exemple.fr"
+                placeholder="http://localhost:8787"
                 autoComplete="off"
                 spellCheck={false}
               />
               <p className="mt-1.5 text-[11px] leading-relaxed text-muted/80">
-                Adresse de base sans slash final. Routes attendues : <code className="font-mono text-ink/80">GET /api/finary/status</code> et <code className="font-mono text-ink/80">POST /api/finary/sync</code>.
+                Adresse de base sans slash final. Backend local fourni : lancez <code className="font-mono text-ink/80">bun run backend</code> sur votre ordinateur, puis utilisez <code className="font-mono text-ink/80">http://localhost:8787</code>. Routes : <code className="font-mono text-ink/80">GET /api/finary/status</code> et <code className="font-mono text-ink/80">POST /api/finary/sync</code>.
               </p>
             </div>
             {backendError && (

@@ -78,6 +78,21 @@ Pour une clé API, utilisez un backend compatible OpenAI qui garde la clé côt�
 
 La connexion officielle passe par le **connecteur MCP Finary** `https://public-api.finary.com/mcp`, avec autorisation utilisateur et accès en **lecture seule**. Le navigateur ne contacte jamais Finary directement, ne demande aucun mot de passe Finary et ne stocke aucun jeton. **La page Finary indique « Connexion Finary non configurée. » tant qu'aucun backend opérationnel n'est renseigné.**
 
+### Backend local fourni (`backend/finary-server.ts`)
+
+Le dépôt contient un backend local qui fait le pont entre JARVIS et le connecteur MCP officiel : OAuth 2.0 avec PKCE et inscription automatique du client auprès de Finary, jetons conservés sur votre machine dans `backend/.data/finary.json` (ignoré par Git), aucune écriture chez Finary.
+
+1. Sur votre ordinateur : `bun run backend` (le serveur écoute sur `http://localhost:8787`).
+2. Dans JARVIS : Patrimoine → Connexion Finary, renseignez `http://localhost:8787` comme URL du backend et enregistrez.
+3. Cliquez sur **Connecter Finary**. Le navigateur s'ouvre sur l'écran Finary : choisissez vos accès, puis cliquez sur **Autoriser l'accès en lecture seule**.
+4. Revenez sur JARVIS et cliquez sur **Vérifier le statut**, puis sur **Synchroniser**.
+
+Le site public (`https://thibhe.github.io`) peut appeler ce backend local tant que le serveur tourne et que votre navigateur l'autorise (CORS et accès réseau privé déjà configurés pour cette origine). Pour couper l'accès : `POST http://localhost:8787/api/finary/disconnect` ou retirez le connecteur dans votre compte Finary.
+
+Le backend local expose `GET /api/finary/status`, `GET /api/finary/authorize`, `GET /api/finary/callback`, `POST /api/finary/sync`, `GET /api/finary/tools` et `POST /api/finary/disconnect`.
+
+### Contrat attendu d'un autre backend
+
 Configurez l'URL du backend dans la page **Finary** (adresse de base sans slash final). Le backend doit exposer ces deux routes, avec CORS autorisé pour l'origine de JARVIS :
 
 ### `GET /api/finary/status`
@@ -172,6 +187,7 @@ src/
                      opérations, Investments), Finary, Agenda, Emails, News, Automations, Documents,
                      Settings, NotFound
   types.ts           modèles, constantes et réglages par défaut
+backend/             backend local Finary (OAuth + client MCP officiel, jetons hors Git)
 .github/workflows/   déploiement GitHub Pages
 public/              favicon, .nojekyll
 ```
