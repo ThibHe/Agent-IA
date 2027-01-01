@@ -16,11 +16,36 @@
 
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
-const PORT = Number(process.env.FINARY_BACKEND_PORT ?? 8787);
+// Cloud Run fournit PORT (8080 par défaut) et exige une écoute sur 0.0.0.0.
+const PORT = Number(process.env.PORT ?? process.env.FINARY_BACKEND_PORT ?? 8787);
+const HOSTNAME = process.env.HOST ?? '0.0.0.0';
 const PUBLIC_URL = (process.env.FINARY_BACKEND_URL ?? `http://localhost:${PORT}`).replace(/\/+$/, '');
 const REDIRECT_URI = `${PUBLIC_URL}/api/finary/callback`;
+
+// Jeton partagé pour un utilisateur unique. Sans lui, aucune route sensible ne répond.
+const AUTH_TOKEN = (process.env.JARVIS_TOKEN ?? '').trim();
+// Clé Gemini : uniquement côté serveur, jamais renvoyée ni journalisée.
+const GEMINI_API_KEY = (process.env.GEMINI_API_KEY ?? '').trim();
+const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+// Liste fermée : seuls des modèles disposant d’une offre gratuite. Aucun repli automatique
+// vers un autre modèle : un modèle hors liste est refusé.
+const FREE_GEMINI_MODELS = new Set([
+  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+]);
+const AI_MAX_BODY_BYTES = 128 * 1024;
+const AI_MAX_MESSAGES = 24;
+const AI_MAX_MESSAGE_CHARS = 8000;
+const AI_MAX_INPUT_CHARS = 24000;
+const AI_MAX_OUTPUT_TOKENS = 2048;
+const UPSTREAM_TIMEOUT_MS = 25_000;
+const GEMINI_TIMEOUT_MS = 45_000;
 
 const MCP_URL = 'https://public-api.finary.com/mcp';
 const CLERK_BASE = 'https://clerk.finary.com';
@@ -36,9 +61,12 @@ const ALLOWED_ORIGINS = new Set([
   'http://localhost:5173',
   'http://127.0.0.1:4173',
   'http://localhost:4173',
+  ...(process.env.ALLOWED_ORIGINS ?? '').split(',').map((value) => value.trim()).filter(Boolean),
 ]);
 
-const DATA_DIR = join(import.meta.dir, '.data');
+// Le disque de Cloud Run est éphémère : JARVIS_DATA_DIR permet de pointer vers un volume monté
+// si besoin. Par défaut, backend/.data (ignoré par Git).
+const DATA_DIR = process.env.JARVIS_DATA_DIR ?? join(import.meta.dir, '.data');
 const DATA_FILE = join(DATA_DIR, 'finary.json');
 
 interface StoredTokens {
@@ -67,8 +95,13 @@ function loadStore(): Store {
 }
 
 function saveStore(store: Store) {
-  mkdirSync(DATA_DIR, { recursive: true });
-  writeFileSync(DATA_FILE, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 });
+  try {
+    mkdirSync(DATA_DIR, { recursive: true });
+    writeFileSync(DATA_FILE, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // Disque non inscriptible (ex. Cloud Run) : l’état reste en mémoire jusqu’au redémarrage.
+    console.warn('Stockage local indisponible : état conservé en mémoire uniquement.');
+  }
 }
 
 let store = loadStore();
@@ -90,9 +123,218 @@ function json(data: unknown, status = 200, origin?: string | null): Response {
   return new Response(JSON.stringify(data), { status, headers });
 }
 
-function html(title: string, message: string): Response {
+function withOrigin(response: Response, origin: string | null): Response {
+  if (origin && ALLOWED_ORIGINS.has(origin)) {
+    response.headers.set('Access-Control-Allow-Origin', origin);
+    response.headers.set('Vary', 'Origin');
+  }
+  return response;
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char] ?? char));
+}
+
+function html(rawTitle: string, rawMessage: string): Response {
+  const title = escapeHtml(rawTitle);
+  const message = escapeHtml(rawMessage);
   const body = `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{font-family:system-ui,sans-serif;background:#0b0808;color:#f5e9e9;display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}main{max-width:480px;padding:32px;border:1px solid #3a1d1d;border-radius:16px;background:#140d0d}h1{font-size:20px;margin:0 0 12px}p{margin:0;line-height:1.55;color:#cdb8b8}</style></head><body><main><h1>${title}</h1><p>${message}</p></main></body></html>`;
   return new Response(body, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+}
+
+// --- Sécurité : authentification, limitation de débit, taille des requêtes -------
+
+function safeEqual(a: string, b: string): boolean {
+  const left = createHash('sha256').update(a).digest();
+  const right = createHash('sha256').update(b).digest();
+  return timingSafeEqual(left, right);
+}
+
+function isAuthorized(request: Request): boolean {
+  if (!AUTH_TOKEN) return false;
+  const header = request.headers.get('authorization') ?? '';
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+  if (!match) return false;
+  return safeEqual(match[1].trim(), AUTH_TOKEN);
+}
+
+function clientIp(request: Request): string {
+  const forwarded = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  return forwarded || request.headers.get('x-real-ip')?.trim() || 'unknown';
+}
+
+const rateBuckets = new Map<string, { start: number; count: number }>();
+
+/** Retourne true si la requête est autorisée (limite par clé et par fenêtre d’une minute). */
+function allowRequest(key: string, limit: number, windowMs = 60_000): boolean {
+  const now = Date.now();
+  const bucket = rateBuckets.get(key);
+  if (!bucket || now - bucket.start >= windowMs) {
+    if (rateBuckets.size > 5000) {
+      for (const [entryKey, entry] of rateBuckets) {
+        if (now - entry.start >= windowMs) rateBuckets.delete(entryKey);
+      }
+    }
+    rateBuckets.set(key, { start: now, count: 1 });
+    return true;
+  }
+  bucket.count += 1;
+  return bucket.count <= limit;
+}
+
+/** Lit un corps JSON en refusant ce qui dépasse la taille maximale (en octets). */
+async function readJsonBody(request: Request, maxBytes: number): Promise<{ ok: true; value: unknown } | { ok: false; status: number; message: string }> {
+  const declared = Number(request.headers.get('content-length') ?? '0');
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    return { ok: false, status: 413, message: 'Requête trop volumineuse.' };
+  }
+  const raw = await request.text();
+  if (new TextEncoder().encode(raw).length > maxBytes) {
+    return { ok: false, status: 413, message: 'Requête trop volumineuse.' };
+  }
+  if (!raw.trim()) return { ok: true, value: {} };
+  try {
+    return { ok: true, value: JSON.parse(raw) };
+  } catch {
+    return { ok: false, status: 400, message: 'Corps JSON invalide.' };
+  }
+}
+
+// --- Façade Gemini (compatible OpenAI pour le frontend existant) -----------------
+
+interface ChatBodyMessage {
+  role?: unknown;
+  content?: unknown;
+}
+
+interface GeminiContent {
+  role: 'user' | 'model';
+  parts: { text: string }[];
+}
+
+function aiError(message: string, status: number): Response {
+  return json({ error: { message, type: 'ai_error' } }, status);
+}
+
+async function handleGeminiChat(request: Request, origin: string | null): Promise<Response> {
+  if (!GEMINI_API_KEY) {
+    return withOrigin(aiError('Clé Gemini absente sur le backend (GEMINI_API_KEY).', 503), origin);
+  }
+  const parsed = await readJsonBody(request, AI_MAX_BODY_BYTES);
+  if (!parsed.ok) return withOrigin(aiError(parsed.message, parsed.status), origin);
+  const body = (parsed.value && typeof parsed.value === 'object' ? parsed.value : {}) as Record<string, unknown>;
+
+  const requestedModel = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : DEFAULT_GEMINI_MODEL;
+  if (!FREE_GEMINI_MODELS.has(requestedModel)) {
+    return withOrigin(
+      aiError(`Modèle « ${requestedModel} » refusé : seuls les modèles gratuits sont autorisés (${[...FREE_GEMINI_MODELS].join(', ')}).`, 400),
+      origin,
+    );
+  }
+  if (!Array.isArray(body.messages)) {
+    return withOrigin(aiError('Le champ messages est obligatoire.', 400), origin);
+  }
+
+  const rawMessages = (body.messages as ChatBodyMessage[])
+    .filter((item) => item && typeof item === 'object')
+    .slice(-AI_MAX_MESSAGES)
+    .map((item) => ({
+      role: item.role === 'assistant' ? ('assistant' as const) : item.role === 'system' ? ('system' as const) : ('user' as const),
+      content: typeof item.content === 'string' ? item.content : '',
+    }));
+  if (rawMessages.length === 0) {
+    return withOrigin(aiError('Aucun message à envoyer.', 400), origin);
+  }
+
+  // Limite la taille totale envoyée à Gemini (contexte finance/personnel inclus).
+  let remainingChars = AI_MAX_INPUT_CHARS;
+  const systemParts: string[] = [];
+  const contents: GeminiContent[] = [];
+  for (const message of rawMessages) {
+    const clipped = message.content.slice(0, Math.min(AI_MAX_MESSAGE_CHARS, Math.max(0, remainingChars)));
+    if (!clipped) continue;
+    remainingChars -= clipped.length;
+    if (message.role === 'system') {
+      systemParts.push(clipped);
+    } else {
+      contents.push({ role: message.role === 'assistant' ? 'model' : 'user', parts: [{ text: clipped }] });
+    }
+  }
+  if (contents.length === 0) {
+    return withOrigin(aiError('Message vide après troncature.', 400), origin);
+  }
+
+  const rawTemperature = typeof body.temperature === 'number' && Number.isFinite(body.temperature) ? body.temperature : 0.4;
+  const temperature = Math.min(2, Math.max(0, rawTemperature));
+
+  const payload: Record<string, unknown> = {
+    contents,
+    generationConfig: { temperature, maxOutputTokens: AI_MAX_OUTPUT_TOKENS },
+  };
+  if (systemParts.length > 0) payload.systemInstruction = { parts: [{ text: systemParts.join('\n\n') }] };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${GEMINI_URL}/${encodeURIComponent(requestedModel)}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'x-goog-api-key': GEMINI_API_KEY },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      // Aucun détail de la requête ni clé dans les journaux ou la réponse.
+      console.warn(`Gemini: réponse HTTP ${response.status} pour ${requestedModel}.`);
+      if (response.status === 429) {
+        return withOrigin(
+          aiError('Quota gratuit Gemini atteint. Réessayez plus tard : la limite se réinitialise à minuit, heure du Pacifique.', 429),
+          origin,
+        );
+      }
+      if (response.status === 401 || response.status === 403) {
+        return withOrigin(aiError('Clé Gemini refusée par Google. Vérifiez GEMINI_API_KEY sur le backend.', 502), origin);
+      }
+      return withOrigin(aiError(`Le serveur Gemini a répondu ${response.status}. Réessayez plus tard.`, 502), origin);
+    }
+    let data: {
+      candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
+      promptFeedback?: { blockReason?: string };
+    };
+    try {
+      data = JSON.parse(text) as typeof data;
+    } catch {
+      return withOrigin(aiError('Réponse Gemini illisible.', 502), origin);
+    }
+    if (data.promptFeedback?.blockReason) {
+      return withOrigin(aiError('Gemini a bloqué ce message (politique de contenu).', 422), origin);
+    }
+    const content = (data.candidates?.[0]?.content?.parts ?? [])
+      .map((part) => (typeof part.text === 'string' ? part.text : ''))
+      .join('')
+      .trim();
+    if (!content) {
+      return withOrigin(aiError('Gemini a renvoyé une réponse vide.', 502), origin);
+    }
+    return withOrigin(
+      json({
+        id: `chatcmpl-${Date.now().toString(36)}`,
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model: requestedModel,
+        choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
+      }),
+      origin,
+    );
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') {
+      return withOrigin(aiError('Gemini n’a pas répondu dans le délai imparti.', 504), origin);
+    }
+    console.warn('Gemini: erreur réseau.');
+    return withOrigin(aiError('Impossible de joindre Gemini.', 502), origin);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // --- OAuth ------------------------------------------------------------------
@@ -101,6 +343,7 @@ async function registerClient(): Promise<string> {
   if (store.clientId) return store.clientId;
   const response = await fetch(CLERK_REGISTER, {
     method: 'POST',
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({
       client_name: 'JARVIS',
@@ -157,6 +400,7 @@ async function exchangeCode(code: string, verifier: string): Promise<StoredToken
   });
   const response = await fetch(CLERK_TOKEN, {
     method: 'POST',
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
     body,
   });
@@ -183,6 +427,7 @@ async function refreshTokens(): Promise<StoredTokens | null> {
   });
   const response = await fetch(CLERK_TOKEN, {
     method: 'POST',
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
     body,
   });
@@ -228,7 +473,7 @@ async function postRpc(token: string, payload: Record<string, unknown>, notifica
     Accept: 'application/json, text/event-stream',
   };
   if (mcpSessionId) headers['Mcp-Session-Id'] = mcpSessionId;
-  const response = await fetch(MCP_URL, { method: 'POST', headers, body: JSON.stringify(payload) });
+  const response = await fetch(MCP_URL, { method: 'POST', headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS) });
   const sessionHeader = response.headers.get('mcp-session-id');
   if (sessionHeader) mcpSessionId = sessionHeader;
   const contentType = response.headers.get('content-type') ?? '';
@@ -362,6 +607,7 @@ async function fetchFx(symbols: string[]): Promise<FxTable> {
   if (list.length === 0) return { rates: {}, date: null };
   try {
     const response = await fetch(`https://api.frankfurter.dev/v1/latest?base=EUR&symbols=${encodeURIComponent(list.join(','))}`, {
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) return { rates: {}, date: null };
@@ -762,7 +1008,7 @@ function corsHeaders(origin: string): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Allow-Private-Network': 'true',
     Vary: 'Origin',
     'Access-Control-Max-Age': '600',
@@ -771,7 +1017,7 @@ function corsHeaders(origin: string): Record<string, string> {
 
 const server = Bun.serve({
   port: PORT,
-  hostname: '127.0.0.1',
+  hostname: HOSTNAME,
   async fetch(request) {
     const url = new URL(request.url);
     const origin = request.headers.get('origin');
@@ -793,7 +1039,52 @@ const server = Bun.serve({
       return response;
     };
 
+    // Sonde de santé Cloud Run : publique, sans donnée sensible.
+    if (url.pathname === '/health' && request.method === 'GET') {
+      return json({ ok: true, service: 'jarvis-backend', time: new Date().toISOString() });
+    }
+
+    // Limitation de débit générale par IP (toutes routes /api).
+    if (url.pathname.startsWith('/api/') && !allowRequest(`ip:${clientIp(request)}`, 120)) {
+      return withCors(json({ error: 'Trop de requêtes. Réessayez dans une minute.' }, 429));
+    }
+
     try {
+      // Le retour OAuth Finary vient du navigateur sans en-tête Authorization (redirection) :
+      // il est protégé par le paramètre state à usage unique. Toutes les autres routes
+      // /api exigent le jeton JARVIS_TOKEN (CORS n’est jamais utilisé comme authentification).
+      // /api/finary/authorize ne renvoie aucune donnée : il redirige seulement vers la page
+      // de connexion Finary. Il doit rester ouvrable dans un onglet, sans en-tête.
+      const isPublicOAuthRoute =
+        request.method === 'GET' && (url.pathname === '/api/finary/callback' || url.pathname === '/api/finary/authorize');
+      if (url.pathname.startsWith('/api/') && !isPublicOAuthRoute) {
+        if (!AUTH_TOKEN) {
+          return withCors(json({ error: 'Authentification non configurée sur le backend (JARVIS_TOKEN manquant).' }, 503));
+        }
+        if (!isAuthorized(request)) {
+          return withCors(json({ error: 'Jeton d’accès manquant ou invalide.' }, 401));
+        }
+      }
+
+      if (url.pathname === '/api/ai/models' && request.method === 'GET') {
+        if (!GEMINI_API_KEY) {
+          return withCors(aiError('Clé Gemini absente sur le backend (GEMINI_API_KEY).', 503));
+        }
+        return withCors(
+          json({
+            object: 'list',
+            data: [...FREE_GEMINI_MODELS].map((id) => ({ id, object: 'model', owned_by: 'google' })),
+          }),
+        );
+      }
+
+      if (url.pathname === '/api/ai/chat/completions' && request.method === 'POST') {
+        if (!allowRequest(`chat:${clientIp(request)}`, 20)) {
+          return withCors(aiError('Trop de messages envoyés. Réessayez dans une minute.', 429));
+        }
+        return await handleGeminiChat(request, origin);
+      }
+
       if (url.pathname === '/api/finary/status' && request.method === 'GET') {
         const connected = Boolean(store.tokens?.refresh_token || store.tokens?.access_token);
         const payload = {
@@ -885,6 +1176,9 @@ const server = Bun.serve({
   },
 });
 
-console.log(`Backend Finary local prêt sur ${PUBLIC_URL}`);
-console.log(`Autorisation : ${PUBLIC_URL}/api/finary/authorize`);
-console.log('Jetons stockés dans backend/.data/finary.json (hors Git).');
+console.log(`Backend JARVIS prêt sur ${PUBLIC_URL} (écoute ${HOSTNAME}:${PORT})`);
+console.log(`Santé : ${PUBLIC_URL}/health`);
+console.log(`Autorisation Finary : ${PUBLIC_URL}/api/finary/authorize`);
+console.log(AUTH_TOKEN ? 'Authentification par jeton activée.' : 'ATTENTION : JARVIS_TOKEN absent, routes /api refusées (503).');
+console.log(GEMINI_API_KEY ? 'Façade Gemini activée.' : 'GEMINI_API_KEY absent : routes /api/ai indisponibles (503).');
+console.log(`Données Finary : ${DATA_FILE} (hors Git).`);

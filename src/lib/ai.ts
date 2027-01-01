@@ -20,6 +20,7 @@ import {
   portfolioStats,
 } from './finance';
 import { formatCurrency, formatDate, formatPercent } from './format';
+import { authHeaders } from './backendAuth';
 
 export class AiError extends Error {
   constructor(message: string) {
@@ -74,7 +75,7 @@ export async function testAiConnection(ai: Pick<AiSettings, 'baseUrl' | 'model'>
   try {
     const response = await fetch(`${baseUrl}/models`, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', ...authHeaders() },
       signal: controller.signal,
     });
     if (!response.ok) throw new AiError(`Le serveur IA a répondu ${response.status} : ${await readError(response)}`);
@@ -137,7 +138,7 @@ export async function requestAiCompletion(
   try {
     const response = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders() },
       body: JSON.stringify(payload),
       signal: options.signal,
     });

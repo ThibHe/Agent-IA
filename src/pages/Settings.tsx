@@ -31,6 +31,7 @@ import {
   testAiConnection,
 } from '../lib/ai';
 import { normalizeBackendUrl } from '../lib/finary';
+import { getBackendToken, setBackendToken } from '../lib/backendAuth';
 import { isValidFeedUrl } from '../lib/rss';
 import {
   clamp,
@@ -245,6 +246,7 @@ export default function Settings() {
   const [testingAi, setTestingAi] = useState(false);
   const [aiError, setAiError] = useState('');
   const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [backendTokenDraft, setBackendTokenDraft] = useState(() => getBackendToken());
 
   useEffect(() => {
     setBaseUrlDraft(settings.ai.baseUrl);
@@ -270,6 +272,7 @@ export default function Settings() {
       toast('Connexion IA désactivée. Aucun modèle n’est configuré.', 'info');
       return;
     }
+    setBackendToken(backendTokenDraft);
     if (!url || !model) {
       setAiError('Renseignez l’URL du point de terminaison ET le modèle, ou laissez les deux champs vides pour désactiver l’IA.');
       return;
@@ -299,6 +302,7 @@ export default function Settings() {
     const url = normalizeAiBaseUrl(baseUrlDraft);
     const model = modelDraft.trim();
     const temperature = clamp(Number(temperatureDraft), 0, 2);
+    setBackendToken(backendTokenDraft);
     if (!isAiConfigured({ baseUrl: url, model })) {
       setAiError('Renseignez l’URL et le modèle avant de tester la connexion.');
       return;
@@ -884,6 +888,24 @@ export default function Settings() {
                   />
                   <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
                     Routes appelées : <code className="font-mono text-ink/80">GET /models</code> pour le test et <code className="font-mono text-ink/80">POST /chat/completions</code> pour les messages. Aucun slash final n’est nécessaire.
+                  </p>
+                </div>
+                <div className="sm:col-span-2">
+                  <label htmlFor="settings-ai-token" className="label">
+                    Jeton d’accès du backend — facultatif
+                  </label>
+                  <input
+                    id="settings-ai-token"
+                    type="password"
+                    className="input font-mono !text-[12px]"
+                    value={backendTokenDraft}
+                    onChange={(event) => setBackendTokenDraft(event.target.value)}
+                    placeholder="Jeton défini dans JARVIS_TOKEN sur le backend"
+                    spellCheck={false}
+                    autoComplete="off"
+                  />
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                    Nécessaire pour un backend protégé (Cloud Run). Le jeton reste uniquement dans cet onglet et disparaît à sa fermeture. Il est envoyé à votre backend, jamais à Gemini.
                   </p>
                 </div>
                 <div>

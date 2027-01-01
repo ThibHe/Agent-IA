@@ -33,6 +33,7 @@ import {
 } from '../types';
 import { isValidISODate, round2, toNumber, todayISO } from './format';
 import { isRecord } from './storage';
+import { authHeaders } from './backendAuth';
 
 export const FINARY_MCP_URL = 'https://public-api.finary.com/mcp';
 export const FINARY_SCOPES_INFO = [
@@ -55,7 +56,7 @@ async function requestJson(url: string, init: RequestInit, timeoutMs = 15_000): 
   try {
     const response = await fetch(url, {
       ...init,
-      headers: { Accept: 'application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(init.headers ?? {}) },
+      headers: { Accept: 'application/json', ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...authHeaders(), ...(init.headers ?? {}) },
       signal: controller.signal,
     });
     if (!response.ok) {
