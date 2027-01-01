@@ -159,8 +159,14 @@ function isAuthorized(request: Request): boolean {
 }
 
 function clientIp(request: Request): string {
-  const forwarded = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
-  return forwarded || request.headers.get('x-real-ip')?.trim() || 'unknown';
+  // Cloud Run ajoute l’IP réelle du client à la FIN de X-Forwarded-For. Les valeurs à gauche
+  // peuvent être envoyées par le client : ne jamais s’y fier, sinon la limite est contournable.
+  const forwarded = request.headers.get('x-forwarded-for');
+  if (forwarded) {
+    const parts = forwarded.split(',').map((part) => part.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+  return request.headers.get('x-real-ip')?.trim() || 'unknown';
 }
 
 const rateBuckets = new Map<string, { start: number; count: number }>();
@@ -170,10 +176,12 @@ function allowRequest(key: string, limit: number, windowMs = 60_000): boolean {
   const now = Date.now();
   const bucket = rateBuckets.get(key);
   if (!bucket || now - bucket.start >= windowMs) {
-    if (rateBuckets.size > 5000) {
+    if (rateBuckets.size > 2000) {
       for (const [entryKey, entry] of rateBuckets) {
         if (now - entry.start >= windowMs) rateBuckets.delete(entryKey);
       }
+      // Si la table reste trop grande (IP usurpées), on repart de zéro plutôt que de grossir sans fin.
+      if (rateBuckets.size > 5000) rateBuckets.clear();
     }
     rateBuckets.set(key, { start: now, count: 1 });
     return true;
@@ -364,6 +372,34 @@ async function registerClient(): Promise<string> {
 }
 
 const pendingAuth = new Map<string, { verifier: string; createdAt: number }>();
+
+// Tickets à usage unique : seule une requête authentifiée (/api/finary/status) peut en obtenir un.
+// Ils protègent /api/finary/authorize, qui doit rester ouvrable dans un onglet sans en-tête.
+const pendingTickets = new Map<string, number>();
+const TICKET_TTL_MS = 5 * 60 * 1000;
+
+function issueAuthorizeTicket(): string {
+  const now = Date.now();
+  for (const [key, expiresAt] of pendingTickets) {
+    if (expiresAt <= now) pendingTickets.delete(key);
+  }
+  if (pendingTickets.size > 100) pendingTickets.clear();
+  const ticket = base64url(randomBytes(24));
+  pendingTickets.set(ticket, now + TICKET_TTL_MS);
+  return ticket;
+}
+
+function consumeAuthorizeTicket(ticket: string | null): boolean {
+  if (!ticket) return false;
+  let match: string | null = null;
+  for (const key of pendingTickets.keys()) {
+    if (safeEqual(key, ticket)) match = key;
+  }
+  if (!match) return false;
+  const expiresAt = pendingTickets.get(match) ?? 0;
+  pendingTickets.delete(match);
+  return expiresAt > Date.now();
+}
 
 async function buildAuthorizeUrl(): Promise<string> {
   const clientId = await registerClient();
@@ -1053,11 +1089,15 @@ const server = Bun.serve({
       // Le retour OAuth Finary vient du navigateur sans en-tête Authorization (redirection) :
       // il est protégé par le paramètre state à usage unique. Toutes les autres routes
       // /api exigent le jeton JARVIS_TOKEN (CORS n’est jamais utilisé comme authentification).
-      // /api/finary/authorize ne renvoie aucune donnée : il redirige seulement vers la page
-      // de connexion Finary. Il doit rester ouvrable dans un onglet, sans en-tête.
-      const isPublicOAuthRoute =
-        request.method === 'GET' && (url.pathname === '/api/finary/callback' || url.pathname === '/api/finary/authorize');
-      if (url.pathname.startsWith('/api/') && !isPublicOAuthRoute) {
+      // Seul le retour OAuth (/api/finary/callback) est public : Finary y redirige le navigateur
+      // sans en-tête Authorization. Cet appel ne renvoie aucune donnée et n’aboutit que si le
+      // paramètre state à usage unique correspond à une autorisation réellement lancée.
+      // /api/finary/authorize exige un ticket à usage unique délivré par /api/finary/status (authentifié).
+      const isOAuthCallback = url.pathname === '/api/finary/callback' && request.method === 'GET';
+      // /api/finary/authorize est ouvert dans un nouvel onglet (sans en-tête) : il vérifie
+      // lui-même un ticket à usage unique ou un jeton Bearer, juste en dessous.
+      const isOAuthAuthorize = url.pathname === '/api/finary/authorize' && request.method === 'GET';
+      if (url.pathname.startsWith('/api/') && !isOAuthCallback && !isOAuthAuthorize) {
         if (!AUTH_TOKEN) {
           return withCors(json({ error: 'Authentification non configurée sur le backend (JARVIS_TOKEN manquant).' }, 503));
         }
@@ -1091,13 +1131,19 @@ const server = Bun.serve({
           connected,
           lastSyncAt: store.lastSyncAt ?? null,
           scopes: store.scopes ?? (store.tokens?.scope ? store.tokens.scope.split(' ') : []),
-          authorizeUrl: connected ? null : `${PUBLIC_URL}/api/finary/authorize`,
+          authorizeUrl: connected ? null : `${PUBLIC_URL}/api/finary/authorize?ticket=${issueAuthorizeTicket()}`,
           error: store.lastError ?? null,
         };
         return withCors(json(payload));
       }
 
       if (url.pathname === '/api/finary/authorize' && request.method === 'GET') {
+        // Accepte soit un jeton Bearer valide (appel direct), soit un ticket à usage unique
+        // obtenu via /api/finary/status (ouverture dans un nouvel onglet).
+        const ticketOk = consumeAuthorizeTicket(url.searchParams.get('ticket'));
+        if (!ticketOk && !isAuthorized(request)) {
+          return withCors(json({ error: 'Lien d’autorisation invalide ou expiré. Revenez sur la page Finary et réessayez.' }, 403));
+        }
         const target = await buildAuthorizeUrl();
         return Response.redirect(target, 302);
       }
@@ -1169,7 +1215,7 @@ const server = Bun.serve({
       if (url.pathname === '/api/finary/status' && request.method === 'GET') {
         store.lastError = message;
         saveStore(store);
-        return withCors(json({ connected: false, lastSyncAt: store.lastSyncAt ?? null, scopes: [], authorizeUrl: `${PUBLIC_URL}/api/finary/authorize`, error: message }));
+        return withCors(json({ connected: false, lastSyncAt: store.lastSyncAt ?? null, scopes: [], authorizeUrl: null, error: message }));
       }
       return withCors(json({ error: message }, 500));
     }

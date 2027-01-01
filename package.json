@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "typecheck": "tsc --noEmit",
+    "test:api": "bun test backend/security.test.ts",
     "backend": "bun run backend/finary-server.ts"
   },
   "dependencies": {
