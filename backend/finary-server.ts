@@ -915,6 +915,10 @@ interface HoldingOut {
   /** SCPI uniquement : prix de souscription et valeur de retrait. */
   buyPrice?: number;
   sellPrice?: number;
+  /** Revenu annuel estimé en euros (dividendes, loyers SCPI, intérêts). */
+  annualIncome?: number;
+  /** Code ISIN (interne, sert à retrouver les dividendes). */
+  isin?: string;
   updatedAt: string;
 }
 
@@ -985,6 +989,7 @@ function mapAccountHoldings(
         updatedAt,
       };
       if (typeof a.purchased_at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(a.purchased_at)) holding.purchaseDate = a.purchased_at.slice(0, 10);
+      if (typeof a.isin === 'string' && a.isin.trim()) holding.isin = a.isin.trim().toUpperCase();
       holdings.push(holding);
       continue;
     }
@@ -1016,7 +1021,8 @@ function mapAccountHoldings(
       // Espèces / livrets : pas de coût de revient distinct de la valeur. On ne les compte donc
       // pas dans le montant investi (avgPrice = 0) pour ne pas gonfler le coût d'acquisition.
       const quantity = num(a.quantity) || valueEur;
-      holdings.push({
+      const fiatYield = num(attrs.annual_yield_percent);
+      const fiatHolding: HoldingOut = {
         id: `finary_${holdingId}`,
         name: str(a.name, accountName),
         symbol: str(currencyAttrs.code),
@@ -1026,7 +1032,9 @@ function mapAccountHoldings(
         currentPrice: round6(quantity > 0 ? valueEur / quantity : 1),
         currency: 'EUR',
         updatedAt,
-      });
+      };
+      if (fiatYield > 0) fiatHolding.annualIncome = round2(valueEur * (fiatYield / 100));
+      holdings.push(fiatHolding);
       continue;
     }
 
@@ -1053,6 +1061,9 @@ function mapAccountHoldings(
         currency: 'EUR',
         updatedAt,
       };
+      // Taux de distribution sur valeur de marché fourni par Finary : loyers annuels estimés.
+      const tdvm = num(scpiAttrs.tdvm_ratio);
+      if (tdvm > 0) holding.annualIncome = round2(valueEur * tdvm);
       if (typeof a.purchased_at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(a.purchased_at)) holding.purchaseDate = a.purchased_at.slice(0, 10);
       holdings.push(holding);
       continue;
@@ -1097,6 +1108,111 @@ async function fetchAllHoldings(token: string, accountId: string): Promise<Recor
     offset += limit;
   }
   return combined;
+}
+
+// --- Dividendes (Yahoo Finance, cache 24 h) ---------------------------------
+
+const dividendCache = new Map<string, { at: number; perShare: number; currency: string }>();
+const DIVIDEND_CACHE_MS = 24 * 60 * 60 * 1000;
+
+async function fetchJsonTimed(url: string, timeoutMs = 7000): Promise<unknown | null> {
+  try {
+    const response = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124 Safari/537.36', Accept: 'application/json' },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) return null;
+    return (await response.json()) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveYahooSymbol(query: string): Promise<string | null> {
+  const data = itemRecord(await fetchJsonTimed(`https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=5&newsCount=0`));
+  const quotes = Array.isArray(data.quotes) ? (data.quotes as Array<Record<string, unknown>>) : [];
+  for (const quote of quotes) {
+    const symbol = str(quote.symbol);
+    const type = str(quote.quoteType).toUpperCase();
+    if (symbol && (type === 'EQUITY' || type === 'ETF' || type === 'MUTUALFUND' || type === '')) return symbol;
+  }
+  return null;
+}
+
+async function dividendPerShareFor(holding: HoldingOut): Promise<{ perShare: number; currency: string } | null> {
+  const key = (holding.isin || holding.symbol || holding.id).toUpperCase();
+  const cached = dividendCache.get(key);
+  if (cached && Date.now() - cached.at < DIVIDEND_CACHE_MS) return { perShare: cached.perShare, currency: cached.currency };
+
+  let symbol: string | null = null;
+  if (holding.isin) symbol = await resolveYahooSymbol(holding.isin);
+  if (!symbol && holding.symbol) symbol = await resolveYahooSymbol(holding.symbol);
+  // Dernier recours : le symbole Finary tel quel (souvent valide pour les titres américains).
+  const candidates = [symbol, holding.symbol].filter((value, index, list): value is string => Boolean(value) && list.indexOf(value) === index);
+  let perShare = 0;
+  let currency = 'EUR';
+  let found = false;
+  for (const candidate of candidates) {
+    const chart = itemRecord(await fetchJsonTimed(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(candidate)}?range=1y&interval=1d&events=div`));
+    const results = Array.isArray(chart.chart && itemRecord(chart.chart).result) ? (itemRecord(chart.chart).result as Array<Record<string, unknown>>) : [];
+    const first = results[0];
+    if (!first) continue;
+    const meta = itemRecord(first.meta);
+    currency = str(meta.currency, 'EUR') || 'EUR';
+    const events = itemRecord(first.events);
+    const dividends = itemRecord(events.dividends);
+    const cutoff = Date.now() - 365 * 24 * 60 * 60 * 1000;
+    let sum = 0;
+    for (const value of Object.values(dividends)) {
+      const entry = itemRecord(value);
+      const dateMs = typeof entry.date === 'number' ? entry.date * 1000 : Number(entry.date) * 1000;
+      if (Number.isFinite(dateMs) && dateMs >= cutoff) sum += num(entry.amount);
+    }
+    perShare = Math.round(sum * 1_000_000) / 1_000_000;
+    found = true;
+    break;
+  }
+  if (!found) return null;
+  if (dividendCache.size > 500) dividendCache.clear();
+  dividendCache.set(key, { at: Date.now(), perShare, currency });
+  return { perShare, currency };
+}
+
+/** Renseigne le revenu annuel de dividendes (12 derniers mois) pour chaque action / ETF. */
+async function enrichDividends(holdings: HoldingOut[], fx: Record<string, number>): Promise<void> {
+  const targets = holdings.filter((holding) => (holding.category === 'actions' || holding.category === 'etf') && (holding.isin || holding.symbol) && holding.quantity > 0);
+  const results: Array<{ holding: HoldingOut; dividend: { perShare: number; currency: string } | null }> = new Array(targets.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < targets.length) {
+      const index = cursor;
+      cursor += 1;
+      const holding = targets[index];
+      results[index] = { holding, dividend: await dividendPerShareFor(holding) };
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(8, Math.max(1, targets.length)) }, () => worker()));
+
+  // Certaines devises (CAD par exemple) n'apparaissent que dans les dividendes : compléter les taux.
+  const missing = new Set<string>();
+  for (const { dividend } of results) {
+    if (dividend && dividend.perShare > 0 && dividend.currency !== 'EUR' && !(dividend.currency in fx)) missing.add(dividend.currency);
+  }
+  if (missing.size > 0) {
+    const extra = await fetchFx([...missing]);
+    Object.assign(fx, extra.rates);
+  }
+
+  for (const { holding, dividend } of results) {
+    if (!dividend || dividend.perShare <= 0) continue;
+    let perShareEur = dividend.perShare;
+    if (dividend.currency !== 'EUR') {
+      const rate = fx[dividend.currency];
+      if (typeof rate !== 'number' || rate <= 0) continue;
+      perShareEur = dividend.perShare / rate;
+    }
+    holding.annualIncome = round2((holding.annualIncome ?? 0) + holding.quantity * perShareEur);
+  }
 }
 
 async function buildSyncPayload(token: string): Promise<Record<string, unknown>> {
@@ -1181,6 +1297,8 @@ async function buildSyncPayload(token: string): Promise<Record<string, unknown>>
     holdings.push(...mapped.holdings);
     liabilities.push(...mapped.liabilities);
   }
+
+  await enrichDividends(holdings, fxTable.rates);
 
   // Relevés : historique net Finary (famille), sans invention de points.
   const family = itemRecord(history.family);

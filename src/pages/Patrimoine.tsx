@@ -43,7 +43,6 @@ interface PeriodMove {
 export default function Patrimoine({ embedded = false }: { embedded?: boolean } = {}) {
   const { finance, toast, settings } = useApp();
   const [period, setPeriod] = useState<Period>('1y');
-  const [mode, setMode] = useState<'net' | 'brut'>('net');
   const [finaryStatus, setFinaryStatus] = useState<'unknown' | 'connected' | 'disconnected'>('unknown');
   const [disconnecting, setDisconnecting] = useState(false);
 
@@ -153,63 +152,23 @@ export default function Patrimoine({ embedded = false }: { embedded?: boolean } 
         />
       )}
 
-      {/* Bascule brut / net */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <p className="section-kicker">Mode de lecture</p>
-          <p className="mt-1 text-xs text-muted">
-            {mode === 'net'
-              ? 'Patrimoine net = actifs bruts − dettes.'
-              : 'Patrimoine brut = valeur de tous les actifs, avant déduction des dettes.'}
-          </p>
-        </div>
-        <div className="inline-flex items-center gap-1 self-start rounded-xl border border-border bg-white/[0.025] p-1 sm:self-auto" role="group" aria-label="Affichage brut ou net">
-          {([
-            { id: 'net' as const, label: 'Net' },
-            { id: 'brut' as const, label: 'Brut' },
-          ]).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setMode(item.id)}
-              aria-pressed={mode === item.id}
-              className={clsx(
-                'rounded-lg px-4 py-1.5 text-xs font-semibold transition-all duration-200 focus-visible:ring-2 focus-visible:ring-accent/50',
-                mode === item.id ? 'bg-accent/20 text-ink shadow-inset' : 'text-muted hover:text-ink',
-              )}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
       {/* Indicateurs */}
       <section className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4" aria-label="Synthèse du patrimoine">
-        <div className={clsx('card p-4 sm:p-5', mode === 'brut' && 'border-accent/40 bg-accent/[0.06]')}>
-          <p className="section-kicker">{mode === 'net' ? 'Patrimoine net' : 'Patrimoine brut'}</p>
-          <p className="tabular mt-2.5 text-2xl font-semibold tracking-tight text-ink">
-            {formatCurrency(mode === 'net' ? summary.netWorth : summary.grossAssets)}
-          </p>
+        <div className="card p-4 sm:p-5">
+          <p className="section-kicker">Patrimoine net</p>
+          <p className="tabular mt-2.5 text-2xl font-semibold tracking-tight text-ink">{formatCurrency(summary.netWorth)}</p>
           <p className="mt-1.5 text-xs leading-relaxed text-muted">
-            {mode === 'net' ? (
-              change ? (
-                <>
-                  <span className={clsx('tabular font-semibold', change.absolute > 0 ? 'text-positive' : change.absolute < 0 ? 'text-negative' : 'text-muted')}>
-                    {formatSignedCurrency(change.absolute)}
-                  </span>{' '}
-                  <span className={clsx('tabular', change.absolute > 0 ? 'text-positive' : change.absolute < 0 ? 'text-negative' : 'text-muted')}>
-                    ({formatPercent(change.percent, { decimals: 1 })}) · {periodLabel} · depuis le {formatDate(change.since, 'short')}
-                  </span>
-                </>
-              ) : (
-                'Aucun relevé de référence sur la période.'
-              )
-            ) : (
+            {change ? (
               <>
-                Actifs {formatCurrency(summary.grossAssets)} − dettes {formatCurrency(summary.liabilities)} ={' '}
-                <span className="tabular font-semibold text-ink">{formatCurrency(summary.netWorth)} net</span>.
+                <span className={clsx('tabular font-semibold', change.absolute > 0 ? 'text-positive' : change.absolute < 0 ? 'text-negative' : 'text-muted')}>
+                  {formatSignedCurrency(change.absolute)}
+                </span>{' '}
+                <span className={clsx('tabular', change.absolute > 0 ? 'text-positive' : change.absolute < 0 ? 'text-negative' : 'text-muted')}>
+                  ({formatPercent(change.percent, { decimals: 1 })}) · {periodLabel} · depuis le {formatDate(change.since, 'short')}
+                </span>
               </>
+            ) : (
+              'Aucun relevé de référence sur la période.'
             )}
           </p>
         </div>
@@ -259,7 +218,7 @@ export default function Patrimoine({ embedded = false }: { embedded?: boolean } 
               <Coins size={20} aria-hidden="true" />
             </span>
             <div>
-              <p className="section-kicker">Rendement en dividendes &amp; loyers</p>
+              <p className="section-kicker">Rendement en dividendes, loyers &amp; intérêts</p>
               <p className="tabular mt-2 text-2xl font-semibold tracking-tight text-ink">
                 {formatCurrency(income.total)}
                 <span className="ml-2 text-base font-medium text-positive">
@@ -267,8 +226,9 @@ export default function Patrimoine({ embedded = false }: { embedded?: boolean } 
                 </span>
               </p>
               <p className="mt-1.5 text-xs leading-relaxed text-muted">
-                Revenu annuel estimé : {formatCurrency(income.dividends)} de dividendes sur 12 mois et {formatCurrency(income.declared)} de revenus déclarés sur les actifs
-                {income.scpiIncome > 0 ? ` (dont ${formatCurrency(income.scpiIncome)} de loyers SCPI)` : ' (renseignez les loyers SCPI dans la fiche de l’actif)'}.
+                Revenu annuel estimé : {formatCurrency(income.declared)} issus des actifs (dividendes sur 12 mois, loyers SCPI et intérêts)
+                {income.dividends > 0 ? ` et ${formatCurrency(income.dividends)} de dividendes saisis dans le journal` : ''}
+                {income.scpiIncome > 0 ? `, dont ${formatCurrency(income.scpiIncome)} de loyers SCPI` : ''}.
                 {income.yieldOnCost !== null && ` · ${formatPercent(income.yieldOnCost, { signed: false, decimals: 2 })} du capital investi.`}
               </p>
             </div>
