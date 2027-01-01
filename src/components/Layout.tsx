@@ -1,6 +1,6 @@
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
-import { FlaskConical, Sparkles } from 'lucide-react';
+import { Eye, FlaskConical, Sparkles } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { STORAGE_KEYS } from '../lib/storage';
 import { useNow } from '../hooks/useNow';
@@ -28,7 +28,7 @@ function persistSidebarCollapsed(value: boolean): void {
 }
 
 export function Layout() {
-  const { settings, finance, clearFinance, toast } = useApp();
+  const { settings, finance, clearFinance, presentation, hasPin, exitPresentation, toast } = useApp();
   const location = useLocation();
   useNow(60_000); // Re-rend le bandeau et le pied de page à la minute.
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSidebarCollapsed);
@@ -36,6 +36,10 @@ export function Layout() {
   const [chatOpen, setChatOpen] = useState(false);
   const [chatExpanded, setChatExpanded] = useState(false);
   const [confirmClearDemo, setConfirmClearDemo] = useState(false);
+  const [exitOpen, setExitOpen] = useState(false);
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [exiting, setExiting] = useState(false);
 
   useEffect(() => {
     persistSidebarCollapsed(sidebarCollapsed);
@@ -70,6 +74,27 @@ export function Layout() {
     toast('Données de démonstration effacées. Vous pouvez saisir vos vraies données.', 'success');
   };
 
+  const handleExitPresentation = async (event: FormEvent) => {
+    event.preventDefault();
+    if (exiting) return;
+    setExiting(true);
+    try {
+      const ok = await exitPresentation(pinInput);
+      if (!ok) {
+        setPinError('Code incorrect. Réessayez.');
+        return;
+      }
+      setExitOpen(false);
+      setPinInput('');
+      setPinError('');
+      toast('Mode présentation désactivé. Vous pouvez de nouveau modifier vos données.', 'success');
+    } catch {
+      setPinError('Impossible de vérifier le code dans ce navigateur.');
+    } finally {
+      setExiting(false);
+    }
+  };
+
   return (
     <div className="relative flex min-h-screen">
       <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden" aria-hidden="true">
@@ -93,6 +118,31 @@ export function Layout() {
 
       <div className="flex min-w-0 flex-1 flex-col">
         <Topbar onOpenChat={handleQuickChat} onOpenMobileNav={() => setMobileNavOpen(true)} />
+
+        {presentation && (
+          <div className="border-b border-sky-400/20 bg-sky-400/[0.06]">
+            <div className="mx-auto flex w-full max-w-[1680px] flex-col gap-2 px-5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:px-12">
+              <div className="flex min-w-0 items-start gap-2.5 text-[13px] leading-relaxed text-sky-100 sm:items-center">
+                <Eye size={16} className="mt-0.5 shrink-0 text-sky-300 sm:mt-0" aria-hidden="true" />
+                <p>
+                  <span className="font-semibold">Mode présentation.</span>{' '}
+                  <span className="text-sky-100/85">Lecture seule : aucune modification n’est enregistrée.</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPinInput('');
+                  setPinError('');
+                  setExitOpen(true);
+                }}
+                className="self-start rounded-full bg-sky-400/10 px-3.5 py-1.5 text-xs font-semibold text-sky-100 transition-all duration-300 hover:bg-sky-400/20 focus-visible:ring-2 focus-visible:ring-sky-300 sm:self-auto"
+              >
+                Quitter
+              </button>
+            </div>
+          </div>
+        )}
 
         {finance.demoMode && (
           <div className="border-b border-amber-400/10 bg-amber-400/[0.035]">
@@ -148,6 +198,52 @@ export function Layout() {
             aria-hidden="true"
           />
         </button>
+      )}
+
+      {exitOpen && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="exit-presentation-title">
+          <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => !exiting && setExitOpen(false)} aria-hidden="true" />
+          <form onSubmit={(event) => void handleExitPresentation(event)} className="relative w-full max-w-sm rounded-2xl border border-border bg-surface p-5 shadow-2xl" noValidate>
+            <h2 id="exit-presentation-title" className="text-base font-semibold text-ink">
+              Quitter le mode présentation ?
+            </h2>
+            {hasPin ? (
+              <>
+                <label htmlFor="exit-pin" className="label mt-4">
+                  Code de sortie
+                </label>
+                <input
+                  id="exit-pin"
+                  type="password"
+                  inputMode="numeric"
+                  autoFocus
+                  autoComplete="off"
+                  className="input font-mono tracking-[0.3em]"
+                  value={pinInput}
+                  onChange={(event) => setPinInput(event.target.value.replace(/\D/g, '').slice(0, 8))}
+                  placeholder="••••"
+                />
+                {pinError && (
+                  <p className="mt-2 text-xs text-negative" role="alert">
+                    {pinError}
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="mt-3 text-xs leading-relaxed text-muted">
+                Aucun code n’est défini : la sortie est immédiate. Définissez un code dans Paramètres → Sécurité & présentation pour la protéger.
+              </p>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" className="btn-ghost !py-2 !text-xs" onClick={() => setExitOpen(false)} disabled={exiting}>
+                Annuler
+              </button>
+              <button type="submit" className="btn-primary !py-2 !text-xs" disabled={exiting}>
+                {exiting ? 'Vérification…' : hasPin ? 'Déverrouiller' : 'Quitter le mode présentation'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       <ConfirmDialog

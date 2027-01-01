@@ -393,7 +393,7 @@ export default function Patrimoine({ embedded = false }: { embedded?: boolean } 
           <div>
             <h2 className="section-title">Connexion Finary</h2>
             <p className="mt-1 max-w-3xl text-xs leading-relaxed text-muted">
-              Récupérez automatiquement vos actifs, dettes et opérations Finary par le connecteur MCP officiel, à travers un backend sécurisé en lecture seule. Aucun mot de passe Finary n’est demandé dans JARVIS.
+              Récupérez automatiquement vos actifs, dettes et objectifs Finary par le connecteur MCP officiel, à travers un backend sécurisé en lecture seule. Aucun mot de passe Finary n’est demandé dans l’application.
             </p>
             <p className="mt-1.5 text-[11px] text-muted/80">
               {finaryConfigured ? 'Backend renseigné : ouvrez la page Finary pour vérifier la connexion et synchroniser.' : 'Connexion Finary non configurée.'}

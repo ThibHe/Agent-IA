@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import clsx from 'clsx';
 import {
   Bell,
@@ -11,7 +11,9 @@ import {
   KeyRound,
   Link2,
   Loader2,
+  Lock,
   Palette,
+  Presentation,
   Rss,
   Settings as SettingsIcon,
   ShieldCheck,
@@ -39,13 +41,14 @@ import {
 } from '../lib/format';
 import { isRecord } from '../lib/storage';
 import { useReducedMotion } from '../hooks/useReducedMotion';
-import { ConfirmDialog, PageHeader, type BadgeTone } from '../components/ui';
+import { Badge, ConfirmDialog, PageHeader, type BadgeTone } from '../components/ui';
 
-type SectionId = 'identite' | 'apparence' | 'ia' | 'finary' | 'n8n' | 'rss' | 'donnees' | 'stockage' | 'notifications';
+type SectionId = 'identite' | 'apparence' | 'presentation' | 'ia' | 'finary' | 'n8n' | 'rss' | 'donnees' | 'stockage' | 'notifications';
 
 const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'identite', label: 'Identité', icon: UserRound },
   { id: 'apparence', label: 'Apparence', icon: Palette },
+  { id: 'presentation', label: 'Sécurité & présentation', icon: Lock },
   { id: 'ia', label: 'Connexion IA', icon: BrainCircuit },
   { id: 'finary', label: 'Connexion Finary', icon: Link2 },
   { id: 'n8n', label: 'Connexion n8n', icon: Zap },
@@ -141,6 +144,10 @@ export default function Settings() {
     settings,
     updateSettings,
     updateAi,
+    presentation,
+    hasPin,
+    enablePresentation,
+    setSecurityPin,
     finance,
     events,
     tasks,
@@ -153,6 +160,7 @@ export default function Settings() {
     toast,
   } = useApp();
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const reduceMotion = useReducedMotion();
 
   // -------------------------------------------------------------------------
@@ -176,6 +184,37 @@ export default function Settings() {
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusParam]);
+
+  // Sommaire synchronisé avec le défilement : la section visible est mise en avant.
+  useEffect(() => {
+    let frame = 0;
+    const updateActive = () => {
+      frame = 0;
+      const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+      if (atBottom) {
+        setActiveSection(SECTIONS[SECTIONS.length - 1].id);
+        return;
+      }
+      let current: SectionId = SECTIONS[0].id;
+      for (const section of SECTIONS) {
+        const element = document.getElementById(`settings-${section.id}`);
+        if (element && element.getBoundingClientRect().top <= 150) current = section.id;
+      }
+      setActiveSection(current);
+    };
+    const onScroll = () => {
+      if (frame) return;
+      frame = window.requestAnimationFrame(updateActive);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
+    updateActive();
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, []);
 
   // -------------------------------------------------------------------------
   // Identité
@@ -302,6 +341,49 @@ export default function Settings() {
   // -------------------------------------------------------------------------
   // Finary
   // -------------------------------------------------------------------------
+  // Sécurité & présentation
+  const [pinDraft, setPinDraft] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [pinSaving, setPinSaving] = useState(false);
+
+  const handleSavePin = async (event: FormEvent) => {
+    event.preventDefault();
+    const pin = pinDraft.trim();
+    if (!/^\d{4,8}$/.test(pin)) {
+      setPinError('Choisissez un code de 4 à 8 chiffres.');
+      return;
+    }
+    setPinError('');
+    setPinSaving(true);
+    try {
+      await setSecurityPin(pin);
+      setPinDraft('');
+      toast('Code du mode présentation enregistré.', 'success');
+    } catch {
+      setPinError('Impossible d’enregistrer le code dans ce navigateur.');
+    } finally {
+      setPinSaving(false);
+    }
+  };
+
+  const handleRemovePin = async () => {
+    setPinSaving(true);
+    try {
+      await setSecurityPin(null);
+      setPinDraft('');
+      setPinError('');
+      toast('Code supprimé. Le mode présentation pourra être quitté sans code.', 'info');
+    } finally {
+      setPinSaving(false);
+    }
+  };
+
+  const handleStartPresentation = () => {
+    enablePresentation();
+    toast('Mode présentation activé : lecture seule. Aucune modification n’est possible.', 'info');
+    navigate('/');
+  };
+
   const [finaryDraft, setFinaryDraft] = useState(settings.finary.backendUrl);
   const [finaryError, setFinaryError] = useState('');
   useEffect(() => {
@@ -384,7 +466,7 @@ export default function Settings() {
         return;
       }
       if (!isRecord(parsed) || parsed.app !== 'jarvis' || parsed.version !== 1) {
-        toast("Ce fichier n'est pas une sauvegarde JARVIS valide (application « jarvis », version 1 attendue).", 'error');
+        toast("Ce fichier n'est pas une sauvegarde valide (application « jarvis », version 1 attendue).", 'error');
         return;
       }
       const financePart = isRecord(parsed.finance) ? parsed.finance : {};
@@ -425,7 +507,7 @@ export default function Settings() {
       setRssError('');
       setAvailableModels([]);
       setActiveSection('identite');
-      toast('Toutes les données locales de JARVIS ont été effacées de ce navigateur.', 'success');
+      toast(`Toutes les données locales de ${settings.assistantName} ont été effacées de ce navigateur.`, 'success');
     } finally {
       setResetting(false);
       setConfirmResetOpen(false);
@@ -464,7 +546,7 @@ export default function Settings() {
       setPermission(result);
       if (result === 'granted') {
         updateSettings({ notifications: { browserEnabled: true } });
-        toast('Notifications navigateur activées. Les rappels fonctionnent lorsque JARVIS est ouvert dans un onglet.', 'success');
+        toast('Notifications navigateur activées. Les rappels fonctionnent lorsque l’application est ouverte dans un onglet.', 'success');
       } else {
         updateSettings({ notifications: { browserEnabled: false } });
         toast('Autorisation refusée : les notifications internes restent disponibles.', 'info');
@@ -498,7 +580,7 @@ export default function Settings() {
         eyebrow="Configuration"
         icon={SettingsIcon}
         title="Paramètres"
-        subtitle="Personnalisez l’identité, l’apparence et les connexions. Les réglages sont enregistrés dans ce navigateur ; aucune clé API n’est stockée dans JARVIS."
+        subtitle={`Personnalisez l’identité, l’apparence et les connexions. Les réglages sont enregistrés dans ce navigateur ; aucune clé API n’est stockée dans ${settings.assistantName}.`}
       />
 
       <div className="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)]">
@@ -536,7 +618,7 @@ export default function Settings() {
                   <label htmlFor="settings-name" className="label">
                     Nom de l’assistant *
                   </label>
-                  <input id="settings-name" className="input" value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} maxLength={40} placeholder="Ex. JARVIS" />
+                  <input id="settings-name" className="input" value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} maxLength={40} placeholder="Ex. Assistant" />
                   <p className="mt-1.5 text-[11px] text-muted">40 caractères maximum.</p>
                 </div>
                 <div>
@@ -589,12 +671,13 @@ export default function Settings() {
             id="apparence"
             icon={Palette}
             title="Apparence"
-            description="Thème sombre avec accent rouge. Les changements s’appliquent immédiatement et sont enregistrés dans ce navigateur."
+            description="Thème sombre Cramoisi par défaut, avec une couleur secondaire au choix. Les changements s’appliquent immédiatement et sont enregistrés dans ce navigateur."
           >
             <div className="space-y-5">
               <div>
                 <p className="label">Couleur d’accentuation</p>
-                <div className="grid gap-3 sm:grid-cols-3">
+                <p className="mb-3 text-[11px] leading-relaxed text-muted">Le thème Cramoisi est appliqué par défaut. Choisissez Rubis comme couleur secondaire si vous préférez.</p>
+                <div className="grid gap-3 sm:grid-cols-2">
                   {(Object.keys(ACCENTS) as AccentId[]).map((accentId) => {
                     const accent = ACCENTS[accentId];
                     const selected = settings.accent === accentId;
@@ -664,12 +747,78 @@ export default function Settings() {
             </div>
           </SettingsSection>
 
+          {/* Sécurité & présentation */}
+          <SettingsSection
+            id="presentation"
+            icon={Lock}
+            title="Sécurité & mode présentation"
+            description="Protégez la modification des données et présentez votre profil en lecture seule. Le code de sortie est stocké sous forme hachée dans ce navigateur."
+          >
+            <div className="space-y-4">
+              <div className="rounded-xl border border-border/70 bg-white/[0.025] p-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={hasPin ? 'positive' : 'neutral'}>{hasPin ? 'Code de sortie défini' : 'Aucun code défini'}</Badge>
+                  {presentation && <Badge tone="info">Mode présentation actif</Badge>}
+                </div>
+                <form onSubmit={(event) => void handleSavePin(event)} className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end" noValidate>
+                  <div className="flex-1">
+                    <label htmlFor="settings-pin" className="label">
+                      {hasPin ? 'Nouveau code (4 à 8 chiffres)' : 'Code de sortie (4 à 8 chiffres)'}
+                    </label>
+                    <input
+                      id="settings-pin"
+                      type="password"
+                      inputMode="numeric"
+                      autoComplete="new-password"
+                      className="input max-w-xs font-mono tracking-[0.3em]"
+                      value={pinDraft}
+                      onChange={(event) => setPinDraft(event.target.value.replace(/\D/g, '').slice(0, 8))}
+                      placeholder="••••"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="submit" className="btn-primary !py-2.5 !text-xs" disabled={pinSaving}>
+                      <Check size={15} aria-hidden="true" />
+                      {hasPin ? 'Changer le code' : 'Enregistrer le code'}
+                    </button>
+                    {hasPin && (
+                      <button type="button" className="btn-ghost !py-2.5 !text-xs" onClick={() => void handleRemovePin()} disabled={pinSaving}>
+                        Supprimer le code
+                      </button>
+                    )}
+                  </div>
+                </form>
+                {pinError && (
+                  <p className="mt-2 text-xs text-negative" role="alert">
+                    {pinError}
+                  </p>
+                )}
+                <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                  Ce code demande la sortie du mode présentation sur cet appareil. Il ne protège pas les données si quelqu’un ouvre les outils du navigateur : pour une vraie sécurité, une authentification côté serveur est nécessaire.
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-white/[0.025] p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-[13px] font-medium text-ink">Mode présentation</p>
+                  <p className="mt-1 max-w-xl text-[11px] leading-relaxed text-muted">
+                    Passe l’application en lecture seule : plus aucune modification n’est enregistrée (données, réglages, agenda, documents, chat) et la synchronisation Finary ne s’exécute plus. Utile pour montrer votre profil. La sortie demande le code si vous en avez défini un.
+                  </p>
+                </div>
+                <button type="button" className="btn-secondary shrink-0 !py-2 !text-xs" onClick={handleStartPresentation} disabled={presentation}>
+                  <Presentation size={14} aria-hidden="true" />
+                  {presentation ? 'Mode présentation actif' : 'Activer le mode présentation'}
+                </button>
+              </div>
+            </div>
+          </SettingsSection>
+
           {/* Connexion IA */}
           <SettingsSection
             id="ia"
             icon={BrainCircuit}
             title="Connexion IA"
-            description="Connectez Ollama ou un backend personnel compatible OpenAI. JARVIS n’affiche jamais de réponse simulée : sans point de terminaison valide, l’assistant reste inactif."
+            description={`Connectez Ollama ou un backend personnel compatible OpenAI. ${settings.assistantName} n’affiche jamais de réponse simulée : sans point de terminaison valide, l’assistant reste inactif.`}
           >
             <form onSubmit={handleSaveAi} className="space-y-4" noValidate>
               <div className="flex flex-wrap items-center gap-2">
@@ -818,13 +967,13 @@ export default function Settings() {
                 <p className="flex items-start gap-2">
                   <KeyRound size={14} className="mt-0.5 shrink-0 text-accent-bright" aria-hidden="true" />
                   <span>
-                    <span className="font-medium text-ink/85">Aucune clé API dans le navigateur.</span> JARVIS n’envoie que le contenu de vos messages, le prompt de mode et, en mode Finance ou Personnel, un résumé local de vos données (voir la note sous les modes de chat). Un backend personnel doit exposer une route compatible OpenAI et garder les clés côté serveur.
+                    <span className="font-medium text-ink/85">Aucune clé API dans le navigateur.</span> {settings.assistantName} n’envoie que le contenu de vos messages, le prompt de mode et, en mode Finance ou Personnel, un résumé local de vos données (voir la note sous les modes de chat). Un backend personnel doit exposer une route compatible OpenAI et garder les clés côté serveur.
                   </span>
                 </p>
                 <p className="flex items-start gap-2">
                   <ShieldCheck size={14} className="mt-0.5 shrink-0 text-accent-bright" aria-hidden="true" />
                   <span>
-                    <span className="font-medium text-ink/85">Ollama en local :</span> lancez Ollama avec l’origine de JARVIS autorisée, par exemple <code className="font-mono text-ink/80">OLLAMA_ORIGINS=https://votre-compte.github.io</code>. Pour un backend personnel, n’exposez que les routes nécessaires et limitez les origines autorisées.
+                    <span className="font-medium text-ink/85">Ollama en local :</span> lancez Ollama avec l’origine de l’application autorisée, par exemple <code className="font-mono text-ink/80">OLLAMA_ORIGINS=https://votre-compte.github.io</code>. Pour un backend personnel, n’exposez que les routes nécessaires et limitez les origines autorisées.
                   </span>
                 </p>
                 <p className="flex items-start gap-2">
@@ -842,7 +991,7 @@ export default function Settings() {
             id="finary"
             icon={Link2}
             title="Connexion Finary"
-            description="La synchronisation Finary passe par un backend sécurisé utilisant le connecteur MCP officiel, en lecture seule. Aucun mot de passe Finary n’est demandé dans JARVIS."
+            description={`La synchronisation Finary passe par un backend sécurisé utilisant le connecteur MCP officiel, en lecture seule. Aucun mot de passe Finary n’est demandé dans ${settings.assistantName}.`}
           >
             <form onSubmit={handleSaveFinary} className="space-y-3.5" noValidate>
               <div>
@@ -891,7 +1040,7 @@ export default function Settings() {
             id="n8n"
             icon={Zap}
             title="Connexion n8n"
-            description="Les automatisations JARVIS appellent les webhooks de vos workflows n8n. Aucune clé API n8n n’est stockée dans le navigateur."
+            description={`Les automatisations de ${settings.assistantName} appellent les webhooks de vos workflows n8n. Aucune clé API n8n n’est stockée dans le navigateur.`}
           >
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="text-[13px] leading-relaxed text-muted">
@@ -932,7 +1081,7 @@ export default function Settings() {
                   autoComplete="off"
                 />
                 <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                  Si l’URL contient <code className="font-mono text-ink/80">{'{url}'}</code>, JARVIS remplace ce paramètre par l’adresse du flux encodée. Sinon, il ajoute <code className="font-mono text-ink/80">?url=…</code> (ou <code className="font-mono text-ink/80">&amp;url=…</code>). Laissez vide pour interroger les flux directement. N’utilisez qu’un proxy de confiance : il voit les adresses des flux demandés.
+                  Si l’URL contient <code className="font-mono text-ink/80">{'{url}'}</code>, l’application remplace ce paramètre par l’adresse du flux encodée. Sinon, il ajoute <code className="font-mono text-ink/80">?url=…</code> (ou <code className="font-mono text-ink/80">&amp;url=…</code>). Laissez vide pour interroger les flux directement. N’utilisez qu’un proxy de confiance : il voit les adresses des flux demandés.
                 </p>
               </div>
               {rssError && (
@@ -982,7 +1131,7 @@ export default function Settings() {
                 </div>
                 <div className="rounded-xl border border-border/70 bg-white/[0.025] p-4">
                   <p className="text-[13px] font-medium text-ink">Importer une sauvegarde</p>
-                  <p className="mt-1 text-[11px] leading-relaxed text-muted">Remplace toutes les données JARVIS de ce navigateur (hors documents). Une confirmation est demandée avant de continuer.</p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-muted">Remplace toutes les données de l’application dans ce navigateur (hors documents). Une confirmation est demandée avant de continuer.</p>
                   <input
                     ref={importInputRef}
                     type="file"
@@ -1002,7 +1151,7 @@ export default function Settings() {
               <div className="rounded-xl border border-negative/25 bg-negative/[0.045] p-4">
                 <p className="text-[13px] font-medium text-ink">Zone sensible</p>
                 <p className="mt-1 max-w-2xl text-[11px] leading-relaxed text-muted">
-                  Efface toutes les données JARVIS de ce navigateur : finances, agenda, conversations, actualités, automatisations, documents et préférences. Sans sauvegarde préalable, cette suppression est définitive.
+                  Efface toutes les données de l’application dans ce navigateur : finances, agenda, conversations, actualités, automatisations, documents et préférences. Sans sauvegarde préalable, cette suppression est définitive.
                 </p>
                 <button type="button" className="btn-danger mt-3 !py-2 !text-xs" onClick={() => setConfirmResetOpen(true)}>
                   <Trash2 size={14} aria-hidden="true" />
@@ -1014,7 +1163,7 @@ export default function Settings() {
                 <p className="flex items-start gap-2">
                   <ShieldCheck size={14} className="mt-0.5 shrink-0 text-positive" aria-hidden="true" />
                   <span>
-                    <span className="font-medium text-ink/85">Confidentialité :</span> avant toute connexion à un backend, JARVIS ne stocke que vos préférences et les données que vous saisissez, dans le stockage local de ce navigateur. Aucune donnée financière personnelle n’est incluse dans le code public, aucun mot de passe n’est demandé et aucun faux système de connexion n’existe.
+                    <span className="font-medium text-ink/85">Confidentialité :</span> avant toute connexion à un backend, l’application ne stocke que vos préférences et les données que vous saisissez, dans le stockage local de ce navigateur. Aucune donnée financière personnelle n’est incluse dans le code public, aucun mot de passe n’est demandé et aucun faux système de connexion n’existe.
                   </span>
                 </p>
                 <p className="flex items-start gap-2">
@@ -1032,11 +1181,11 @@ export default function Settings() {
             id="stockage"
             icon={HardDrive}
             title="Stockage local"
-            description="Aperçu de ce que JARVIS conserve dans ce navigateur. Les documents sont stockés séparément dans IndexedDB (page Documents)."
+            description={`Aperçu de ce que ${settings.assistantName} conserve dans ce navigateur. Les documents sont stockés séparément dans IndexedDB (page Documents).`}
           >
             <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               <div className="card-flat p-3.5">
-                <dt className="section-kicker">Données JARVIS (localStorage)</dt>
+                <dt className="section-kicker">Données de l’application (localStorage)</dt>
                 <dd className="tabular mt-1.5 text-lg font-semibold text-ink">{formatBytes(storageBytes)}</dd>
                 <dd className="mt-0.5 text-[11px] text-muted">Estimation : le quota varie selon le navigateur (souvent 5 à 10 Mo).</dd>
               </div>
@@ -1094,7 +1243,7 @@ export default function Settings() {
                 <div>
                   <p className="text-[13px] font-medium text-ink">Rappels de l’agenda par notification navigateur</p>
                   <p className="mt-1 text-[11px] leading-relaxed text-muted">
-                    Autorisation du navigateur : <span className="font-medium text-ink">{permissionLabel}</span>. Les rappels ne s’affichent que lorsque JARVIS est ouvert dans un onglet.
+                    Autorisation du navigateur : <span className="font-medium text-ink">{permissionLabel}</span>. Les rappels ne s’affichent que lorsque l’application est ouverte dans un onglet.
                   </p>
                   {permission === 'denied' && (
                     <p className="mt-1 text-[11px] leading-relaxed text-amber-300/90">Autorisez les notifications pour ce site dans les réglages du navigateur, puis revenez ici.</p>
@@ -1141,7 +1290,7 @@ export default function Settings() {
         title="Importer cette sauvegarde ?"
         description={
           pendingImport
-            ? `Le fichier « ${pendingImport.name} » contient : ${pendingImport.summary} Toutes les données JARVIS actuelles de ce navigateur (hors documents) seront remplacées. Cette action n’est pas annulable sans une autre sauvegarde.`
+            ? `Le fichier « ${pendingImport.name} » contient : ${pendingImport.summary} Toutes les données actuelles de ce navigateur (hors documents) seront remplacées. Cette action n’est pas annulable sans une autre sauvegarde.`
             : ''
         }
         confirmLabel="Remplacer et importer"
@@ -1152,7 +1301,7 @@ export default function Settings() {
         onConfirm={confirmReset}
         loading={resetting}
         title="Effacer toutes les données locales ?"
-        description="Toutes les données JARVIS de ce navigateur seront supprimées : finances, agenda et tâches, conversations, actualités, automatisations, documents et préférences. Les données effacées ne peuvent pas être récupérées sans sauvegarde."
+        description="Toutes les données de l’application dans ce navigateur seront supprimées : finances, agenda et tâches, conversations, actualités, automatisations, documents et préférences. Les données effacées ne peuvent pas être récupérées sans sauvegarde."
         confirmLabel="Tout effacer définitivement"
       />
     </div>

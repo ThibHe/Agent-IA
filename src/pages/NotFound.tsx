@@ -8,7 +8,7 @@ export default function NotFound() {
       <EmptyState
         icon={Compass}
         title="Page introuvable"
-        description="Cette adresse ne correspond à aucune page de JARVIS. Revenez au tableau de bord pour continuer."
+        description="Cette adresse ne correspond à aucune page de l’application. Revenez au tableau de bord pour continuer."
         action={
           <Link to="/" className="btn-primary">
             Retour au tableau de bord

@@ -102,11 +102,40 @@ export interface Snapshot {
   source: SnapshotSource;
 }
 
+export type GoalKind = 'safety_net' | 'life_project' | 'autre';
+
+export const GOAL_KIND_META: Record<GoalKind, string> = {
+  safety_net: 'Matelas de sécurité',
+  life_project: 'Projet de vie',
+  autre: 'Objectif',
+};
+
+export interface Goal {
+  id: string;
+  name: string;
+  kind: GoalKind;
+  currency: string;
+  currentAmount: number | null;
+  targetAmount: number | null;
+  /** Statut calculé par Finary (ex. on_track, overfunded), conservé tel quel. */
+  status: string | null;
+  /** Mois cible normalisé au 15 du mois par Finary. */
+  targetDate?: string | null;
+  monthlyContribution?: number | null;
+  monthlyExpenses?: number | null;
+  targetCoverageMonths?: number | null;
+  currentCoverageMonths?: number | null;
+  requiredAnnualReturn?: number | null;
+  expectedAnnualReturn?: number | null;
+  updatedAt?: string;
+}
+
 export interface FinanceData {
   holdings: Holding[];
   liabilities: Liability[];
   transactions: Transaction[];
   snapshots: Snapshot[];
+  goals: Goal[];
   /** Vrai tant que le jeu de démonstration (fictif) est affiché. */
   demoMode: boolean;
   sourceLabel?: string;
@@ -245,13 +274,14 @@ export interface Automation {
 // Paramètres
 // ---------------------------------------------------------------------------
 
-export type AccentId = 'rose' | 'cramoisi' | 'rubis';
+export type AccentId = 'cramoisi' | 'rubis';
 
 export const ACCENTS: Record<AccentId, { label: string; accent: string; bright: string; dark: string }> = {
-  rose: { label: 'Rouge JARVIS', accent: '225 29 72', bright: '255 23 68', dark: '127 29 29' },
   cramoisi: { label: 'Cramoisi', accent: '185 28 28', bright: '239 68 68', dark: '127 29 29' },
   rubis: { label: 'Rubis', accent: '190 18 60', bright: '251 113 133', dark: '136 19 55' },
 };
+
+export const DEFAULT_ACCENT: AccentId = 'cramoisi';
 
 export type WidgetId = 'appointments' | 'tasks' | 'emails' | 'news' | 'automations';
 
@@ -287,6 +317,11 @@ export interface Settings {
   finary: {
     backendUrl: string;
   };
+  security: {
+    /** Empreinte SHA-256 du code de sortie du mode présentation (jamais le code en clair). */
+    pinHash: string | null;
+    pinSalt: string | null;
+  };
   rssProxyUrl: string;
   notifications: {
     browserEnabled: boolean;
@@ -305,9 +340,9 @@ export interface FinaryConnection {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  assistantName: 'JARVIS',
+  assistantName: 'Assistant',
   tagline: 'Votre centre de contrôle personnel.',
-  accent: 'rose',
+  accent: DEFAULT_ACCENT,
   density: 'comfortable',
   reduceMotion: false,
   ai: {
@@ -320,6 +355,10 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   finary: {
     backendUrl: '',
+  },
+  security: {
+    pinHash: null,
+    pinSalt: null,
   },
   rssProxyUrl: '',
   notifications: {

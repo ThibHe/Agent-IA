@@ -22,6 +22,8 @@ import {
   type AssetCategory,
   type FinaryConnection,
   type FinanceData,
+  type Goal,
+  type GoalKind,
   type Holding,
   type Liability,
   type LiabilityType,
@@ -36,7 +38,7 @@ export const FINARY_MCP_URL = 'https://public-api.finary.com/mcp';
 export const FINARY_SCOPES_INFO = [
   'Lecture seule des actifs, dettes et opérations',
   'Autorisation donnée par vous lors de la connexion OAuth',
-  "Aucun mot de passe Finary n'est demandé ni stocké dans JARVIS",
+  "Aucun mot de passe Finary n'est demandé ni stocké dans cette application",
 ];
 
 export function normalizeBackendUrl(url: string): string {
@@ -145,6 +147,29 @@ function normalizeSnapshot(raw: unknown, index: number): Snapshot | null {
   };
 }
 
+function normalizeGoal(raw: unknown, index: number): Goal | null {
+  if (!isRecord(raw) || typeof raw.name !== 'string') return null;
+  const nullable = (value: unknown): number | null => (value === null || value === undefined ? null : toNumber(value));
+  const kind: GoalKind = raw.kind === 'safety_net' || raw.kind === 'life_project' ? raw.kind : 'autre';
+  return {
+    id: toStr(raw.id, `finary_goal_${index + 1}`),
+    name: raw.name,
+    kind,
+    currency: toStr(raw.currency, 'EUR') || 'EUR',
+    currentAmount: nullable(raw.currentAmount),
+    targetAmount: nullable(raw.targetAmount),
+    status: typeof raw.status === 'string' ? raw.status : null,
+    targetDate: typeof raw.targetDate === 'string' ? raw.targetDate : null,
+    monthlyContribution: nullable(raw.monthlyContribution),
+    monthlyExpenses: nullable(raw.monthlyExpenses),
+    targetCoverageMonths: nullable(raw.targetCoverageMonths),
+    currentCoverageMonths: nullable(raw.currentCoverageMonths),
+    requiredAnnualReturn: nullable(raw.requiredAnnualReturn),
+    expectedAnnualReturn: nullable(raw.expectedAnnualReturn),
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : undefined,
+  };
+}
+
 function normalizeList<T>(value: unknown, normalize: (raw: unknown, index: number) => T | null): T[] {
   if (!Array.isArray(value)) return [];
   return value.map(normalize).filter((item): item is T => item !== null);
@@ -176,7 +201,7 @@ export async function syncFinary(backendUrl: string): Promise<FinarySyncResult> 
   const raw = await requestJson(`${base}/api/finary/sync`, { method: 'POST', body: '{}' }, 45_000);
   if (!isRecord(raw)) throw new Error('Réponse de synchronisation Finary invalide.');
   const payload = isRecord(raw.finance) ? raw.finance : raw;
-  const keys = ['holdings', 'liabilities', 'transactions', 'snapshots'];
+  const keys = ['holdings', 'liabilities', 'transactions', 'snapshots', 'goals'];
   if (!keys.some((key) => Array.isArray(payload[key]))) {
     throw new Error('Le backend Finary n’a renvoyé aucune liste de données reconnue.');
   }
@@ -184,6 +209,7 @@ export async function syncFinary(backendUrl: string): Promise<FinarySyncResult> 
   const liabilities = normalizeList(payload.liabilities, normalizeLiability);
   const transactions = normalizeList(payload.transactions, normalizeTransaction);
   const snapshots = normalizeList(payload.snapshots, normalizeSnapshot).sort((a, b) => a.date.localeCompare(b.date));
+  const goals = normalizeList(payload.goals, normalizeGoal);
   const syncedAt = typeof raw.syncedAt === 'string' ? raw.syncedAt : new Date().toISOString();
   return {
     finance: {
@@ -191,6 +217,7 @@ export async function syncFinary(backendUrl: string): Promise<FinarySyncResult> 
       liabilities,
       transactions,
       snapshots,
+      goals,
       demoMode: false,
       sourceLabel: 'Finary',
     },

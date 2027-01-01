@@ -153,7 +153,7 @@ function EventModal({
       open={open}
       onClose={onClose}
       title={event ? 'Modifier le rendez-vous' : 'Nouveau rendez-vous'}
-      description="Rendez-vous, réunion ou échéance personnelle. Le rappel navigateur fonctionne lorsque JARVIS est ouvert dans un onglet et que les notifications sont autorisées."
+      description="Rendez-vous, réunion ou échéance personnelle. Le rappel navigateur fonctionne lorsque l’application est ouverte dans un onglet et que les notifications sont autorisées."
       size="lg"
       footer={
         <>
@@ -599,7 +599,7 @@ export default function Agenda() {
       setPermission(result);
       if (result === 'granted') {
         updateSettings({ notifications: { browserEnabled: true } });
-        toast('Rappels navigateur activés. Ils fonctionnent lorsque JARVIS est ouvert dans un onglet.', 'success');
+        toast('Rappels navigateur activés. Ils fonctionnent lorsque l’application est ouverte dans un onglet.', 'success');
       } else {
         updateSettings({ notifications: { browserEnabled: false } });
         toast('Autorisation refusée : les rappels restent visibles dans l’agenda.', 'info');
@@ -624,7 +624,7 @@ export default function Agenda() {
         eyebrow="Organisation"
         icon={CalendarDays}
         title="Agenda"
-        subtitle="Rendez-vous, rappels et tâches. Les rappels navigateur fonctionnent lorsque JARVIS est ouvert dans un onglet et que les notifications sont autorisées."
+        subtitle="Rendez-vous, rappels et tâches. Les rappels navigateur fonctionnent lorsque l’application est ouverte dans un onglet et que les notifications sont autorisées."
         actions={
           <>
             <button type="button" className="btn-secondary" onClick={() => openNewTask()}>
@@ -656,12 +656,12 @@ export default function Agenda() {
         >
           {permission === 'unsupported'
             ? 'Ce navigateur ne prend pas en charge les notifications. Les rendez-vous et rappels restent consultables dans l’agenda.'
-            : 'Autorisez les notifications pour recevoir un rappel à l’heure choisie, tant que JARVIS est ouvert dans un onglet.'}
+            : 'Autorisez les notifications pour recevoir un rappel à l’heure choisie, tant que l’application est ouverte dans un onglet.'}
         </InfoBanner>
       ) : (
         <p className="flex items-center gap-2 text-xs text-muted">
           <span className="h-1.5 w-1.5 animate-pulse-soft rounded-full bg-positive" aria-hidden="true" />
-          Rappels navigateur actifs — ils fonctionnent lorsque JARVIS est ouvert dans un onglet.
+          Rappels navigateur actifs — ils fonctionnent lorsque l’application est ouverte dans un onglet.
         </p>
       )}
 
@@ -950,7 +950,7 @@ export default function Agenda() {
 
           <p className="flex items-start gap-2 px-1 text-[11px] leading-relaxed text-muted/70">
             <Bell size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
-            Un rappel est envoyé à l’heure choisie uniquement si les notifications sont autorisées et que JARVIS reste ouvert dans un onglet.
+            Un rappel est envoyé à l’heure choisie uniquement si les notifications sont autorisées et que l’application reste ouverte dans un onglet.
           </p>
         </aside>
       </div>

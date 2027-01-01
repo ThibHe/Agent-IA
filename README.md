@@ -36,7 +36,7 @@ Avec npm : `npm install`, puis `npm run dev`, `npm run build`, etc.
 
 | Module | Ce qui fonctionne réellement |
 | --- | --- |
-| **Dashboard** | 4 indicateurs (patrimoine net, portefeuille, dettes, performance), courbe d'évolution avec périodes 1 mois → maximum, répartition par catégorie, widgets d'organisation (rendez-vous, tâches, emails, actualités, automatisations). Widgets réorganisables, masquables, agrandissables ; disposition enregistrée. |
+| **Dashboard** | 4 indicateurs (patrimoine net, portefeuille, dettes, performance), section **Objectifs** (objectifs Finary : matelas de sécurité, projet de vie, progression et échéance), courbe d'évolution avec périodes 1 mois → maximum, répartition par catégorie, widgets d'organisation (rendez-vous, tâches, emails, actualités, automatisations). Widgets réorganisables, masquables, agrandissables ; disposition enregistrée. |
 | **Assistant IA** | Conversations multiples, historique, recherche, renommage, suppression, Markdown + blocs de code, copie, indicateur de génération, gestion d'erreurs. 4 modes : Général, Personnel, Finance, Recherche. |
 | **Chat flottant** | Bouton discret sur toutes les pages, panneau latéral (plein écran sur mobile, agrandissable sur ordinateur), fermeture par Échap, conversation conservée. |
 | **Patrimoine** (onglet unique) | Regroupe les crédits, opérations, investissements et le patrimoine avec trois sous-vues internes : **Vue d’ensemble** (synthèse actifs/dettes, répartition, courbe nette, relevés de valorisation, rendement annualisé et performance pondérée des flux), **Crédits & opérations** (crédits, journal des versements, retraits, achats, ventes, dividendes, frais et splits) et **Investissements** (tableau filtrable et triable, outil de split, historique et performances). Les comptes bancaires ne sont pas gérés. Les anciennes routes `/finances` et `/investissements` redirigent automatiquement. |
@@ -46,7 +46,7 @@ Avec npm : `npm install`, puis `npm run dev`, `npm run build`, etc.
 | **Actualités** | Flux RSS/Atom réellement interrogés depuis le navigateur, sources et catégories personnalisables, recherche, favoris, cache local des articles. |
 | **Automatisations** | Workflows n8n déclenchés par webhook (`POST` réel), statuts, historique, exécution manuelle, activation/désactivation. |
 | **Documents** | Import local (IndexedDB), prévisualisation (PDF, images, texte), classement, tags, notes, recherche. |
-| **Paramètres** | Nom et signature de l'assistant, thème/accent/densité, connexion IA, Finary, n8n, proxy RSS, notifications, sauvegarde/import/export JSON, réinitialisation. |
+| **Paramètres** | Nom et signature de l'assistant (utilisé partout, aucun texte figé), thème Cramoisi par défaut + couleur secondaire (Rubis)/densité, **sécurité & mode présentation** (lecture seule, code de sortie haché localement), connexion IA, Finary, n8n, proxy RSS, notifications, sauvegarde/import/export JSON, réinitialisation. Le sommaire latéral suit la section visible pendant le défilement. |
 
 ## Stockage local et confidentialité
 
@@ -96,6 +96,8 @@ Données récupérées par la synchronisation (outils MCP `get_portfolio_overvie
 - **Actifs** : chaque ligne des comptes d'investissement, d'épargne, de crypto et d'immobilier (SCPI), avec quantité, prix moyen et valeur actuelle. Les montants en devise étrangère sont convertis en euros avec les cours fournis par Finary, sinon avec les taux BCE (frankfurter.dev). Catégories JARVIS : les ETF sont reconnus par leur nom (ETF, UCITS, MSCI World, S&P 500, iShares, etc.), le reste va dans Actions ; SCPI, crypto et épargne selon le type Finary.
 - **Crédits** : les emprunts Finary (capital restant dû, mensualité, taux).
 - **Relevés** : l'historique de patrimoine net Finary (famille), sans point inventé.
+- **Objectifs** : les objectifs Finary (`goals`) avec leur progression, statut, échéance, versement prévu et mois de dépenses couverts, affichés sur le Dashboard.
+- **Actualisation** : la synchronisation se relance automatiquement à chaque ouverture ou rafraîchissement du site, dès que le backend est joignable et que les données affichées viennent de Finary (ou sont vides). Une modification faite dans Finary apparaît donc au prochain chargement.
 - **Non importés** : les comptes bancaires (`checking`), les opérations (aucun outil MCP Finary accessible ne les expose) et les objectifs.
 - Le total du portefeuille et le patrimoine net calculés par JARVIS correspondent aux chiffres du connecteur Finary (`balance_sheet`). Si un compte bancaire courant est ajouté dans Finary, il ne sera pas compté dans JARVIS.
 
@@ -211,4 +213,4 @@ Le nom de l'assistant est centralisé dans `settings.assistantName` (Paramètres
 - **Cours de marché** : aucune récupération automatique de cours ; les valorisations proviennent de vos saisies ou d'une synchronisation Finary.
 - **Finary** : aucune donnée n'est récupérée tant que le backend sécurisé n'est pas déployé ; le contrat ci-dessus doit être implémenté côté serveur avec le connecteur MCP officiel.
 - **Documents** : prévisualisation locale selon le type de fichier ; l'analyse IA des documents n'est pas encore branchée. Les fichiers ne sont pas inclus dans l'export JSON.
-- **Sécurité** : les données locales ne sont pas chiffrées ; utilisez un appareil de confiance et verrouillé.
+- **Sécurité** : les données locales ne sont pas chiffrées ; utilisez un appareil de confiance et verrouillé. Le mode présentation bloque toutes les écritures depuis l'interface et redemande le code de sortie, mais il reste une protection locale : une personne qui maîtrise les outils du navigateur peut contourner le stockage local. Une vraie protection par utilisateur demande une authentification côté serveur.

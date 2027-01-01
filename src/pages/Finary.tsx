@@ -255,7 +255,7 @@ export default function Finary() {
 
       {connected && (
         <InfoBanner tone="info" title="Connexion Finary active">
-          Le backend a confirmé la connexion. Vous pouvez synchroniser vos données en lecture seule. La synchronisation remplace les données financières actuellement affichées dans JARVIS.
+          Le backend a confirmé la connexion. Vous pouvez synchroniser vos données en lecture seule. La synchronisation remplace les données financières actuellement affichées dans l’application. Elle se relance aussi automatiquement à chaque ouverture du site.
         </InfoBanner>
       )}
 
@@ -374,7 +374,7 @@ export default function Finary() {
             <div>
               <h2 className="section-title">Backend sécurisé</h2>
               <p className="mt-1 text-xs leading-relaxed text-muted">
-                JARVIS n’appelle jamais Finary directement depuis le navigateur. Le backend utilise le connecteur MCP officiel et conserve les secrets côté serveur.
+                L’application n’appelle jamais Finary directement depuis le navigateur. Le backend utilise le connecteur MCP officiel et conserve les secrets côté serveur.
               </p>
             </div>
           </div>
@@ -447,7 +447,7 @@ export default function Finary() {
             </span>
             <div>
               <h2 className="section-title">Autorisations et confidentialité</h2>
-              <p className="mt-1 text-xs leading-relaxed text-muted">Le principe est simple : lecture seule, autorisation explicite, aucun mot de passe Finary dans JARVIS.</p>
+              <p className="mt-1 text-xs leading-relaxed text-muted">Le principe est simple : lecture seule, autorisation explicite, aucun mot de passe Finary dans l’application.</p>
             </div>
           </div>
           <ul className="mt-4 space-y-2.5">
@@ -473,7 +473,7 @@ export default function Finary() {
           <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-border/70 bg-white/[0.025] px-3.5 py-3 text-[11px] leading-relaxed text-muted">
             <KeyRound size={14} className="mt-0.5 shrink-0 text-accent-bright" aria-hidden="true" />
             <p>
-              Les jetons OAuth et les identifiants Finary restent sur le backend. Si vous utilisez un backend personnel, hébergez-le sur une adresse HTTPS et limitez l’origine autorisée à celle de JARVIS.
+              Les jetons OAuth et les identifiants Finary restent sur le backend. Si vous utilisez un backend personnel, hébergez-le sur une adresse HTTPS et limitez l’origine autorisée à celle de l’application.
             </p>
           </div>
         </section>
@@ -481,7 +481,7 @@ export default function Finary() {
         <section className="card p-4 sm:p-5">
           <h2 className="section-title">Catégories de données prévues</h2>
           <p className="mt-1 text-xs leading-relaxed text-muted">
-            Selon ce que le connecteur officiel et votre autorisation permettent d’exposer, JARVIS peut récupérer les catégories suivantes. Toutes ne sont pas nécessairement disponibles via le connecteur.
+            Selon ce que le connecteur officiel et votre autorisation permettent d’exposer, l’application peut récupérer les catégories suivantes. Toutes ne sont pas nécessairement disponibles via le connecteur.
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             {['Actions', 'ETF', 'Cryptomonnaies', 'SCPI', 'Immobilier', 'Épargne', 'Crédits', 'Autres actifs'].map((label) => (

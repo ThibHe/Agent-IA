@@ -139,7 +139,7 @@ function HoldingModal({
       open={open}
       onClose={onClose}
       title={holding ? 'Modifier l’actif' : 'Ajouter un actif'}
-      description="Saisissez vos positions et le dernier cours que vous connaissez. JARVIS ne récupère aucun cours de marché automatiquement."
+      description="Saisissez vos positions et le dernier cours que vous connaissez. L’application ne récupère aucun cours de marché automatiquement."
       size="lg"
       footer={
         <>

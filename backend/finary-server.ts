@@ -694,6 +694,43 @@ async function buildSyncPayload(token: string): Promise<Record<string, unknown>>
   }
   snapshots.sort((a, b) => String(a.date).localeCompare(String(b.date)));
 
+  // Objectifs Finary (lecture seule) : projet de vie, matelas de sécurité.
+  const goals: Array<Record<string, unknown>> = [];
+  if (names.has('goals')) {
+    try {
+      const goalsResponse = itemRecord(await callTool(token, 'goals', {}));
+      const rawGoals = Array.isArray(goalsResponse.goals) ? (goalsResponse.goals as Array<Record<string, unknown>>) : [];
+      for (const rawGoal of rawGoals) {
+        const goal = itemRecord(rawGoal);
+        const plan = itemRecord(goal.plan);
+        const progress = itemRecord(goal.progress);
+        const goalType = str(goal.goal_type);
+        const kind = goalType === 'safety_net' || goalType === 'life_project' ? goalType : 'autre';
+        const nullableNum = (value: unknown): number | null => (value === undefined || value === null ? null : num(value));
+        const resolved = progress.kind === 'resolved';
+        goals.push({
+          id: str(goal.id),
+          name: str(goal.name, 'Objectif'),
+          kind,
+          currency: str(progress.currency, str(goal.currency, 'EUR')),
+          currentAmount: resolved ? nullableNum(progress.current_amount) : null,
+          targetAmount: resolved ? nullableNum(progress.target_amount) : nullableNum(plan.target_amount),
+          status: typeof progress.status === 'string' ? progress.status : null,
+          targetDate: typeof goal.target_date === 'string' ? goal.target_date : null,
+          monthlyContribution: nullableNum(progress.monthly_contribution_amount) ?? nullableNum(plan.contribution_amount),
+          monthlyExpenses: nullableNum(plan.monthly_expenses_amount) ?? nullableNum(progress.monthly_expenses_amount),
+          targetCoverageMonths: nullableNum(plan.target_coverage_months),
+          currentCoverageMonths: nullableNum(progress.current_coverage_months),
+          requiredAnnualReturn: nullableNum(progress.required_annual_return),
+          expectedAnnualReturn: nullableNum(progress.expected_annual_return),
+          updatedAt: typeof goal.updated_at === 'string' ? goal.updated_at : undefined,
+        });
+      }
+    } catch {
+      // Objectifs indisponibles : on n'invente rien, la liste reste vide.
+    }
+  }
+
   const balanceSheet = itemRecord(overview.balance_sheet);
   store.lastSyncAt = nowISO;
   store.lastError = null;
@@ -704,6 +741,7 @@ async function buildSyncPayload(token: string): Promise<Record<string, unknown>>
     liabilities,
     transactions: [],
     snapshots,
+    goals,
     finary: {
       currency: str(itemRecord(overview.view).currency, 'EUR'),
       grossAssets: num(balanceSheet.owned_gross_assets_effective) || null,

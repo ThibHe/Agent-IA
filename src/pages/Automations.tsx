@@ -91,7 +91,7 @@ function AutomationModal({
       open={open}
       onClose={onClose}
       title={automation ? 'Modifier l’automatisation' : 'Nouvelle automatisation'}
-      description="Une automatisation JARVIS appelle une URL de webhook n8n par une requête POST. Le déclenchement reste manuel depuis cette page."
+      description="Une automatisation de l’application appelle une URL de webhook n8n par une requête POST. Le déclenchement reste manuel depuis cette page."
       size="lg"
       footer={
         <>
@@ -294,7 +294,7 @@ export default function Automations() {
       />
 
       <InfoBanner tone="info" title="Connexion n8n par webhooks">
-        Aucun workflow n’est simulé : une automatisation n’existe que si vous enregistrez l’URL d’un nœud Webhook n8n. Si le navigateur bloque l’appel (CORS), autorisez l’origine de JARVIS dans n8n ou passez par un backend.
+        Aucun workflow n’est simulé : une automatisation n’existe que si vous enregistrez l’URL d’un nœud Webhook n8n. Si le navigateur bloque l’appel (CORS), autorisez l’origine de l’application dans n8n ou passez par un backend.
       </InfoBanner>
 
       <section className="grid gap-3 sm:grid-cols-3" aria-label="Résumé des automatisations">
@@ -319,7 +319,7 @@ export default function Automations() {
           <EmptyState
             icon={Zap}
             title="Aucune automatisation configurée"
-            description="Ajoutez l’URL d’un webhook n8n pour déclencher un workflow depuis JARVIS et suivre son historique d’exécution."
+            description="Ajoutez l’URL d’un webhook n8n pour déclencher un workflow depuis l’application et suivre son historique d’exécution."
             action={
               <button type="button" className="btn-primary" onClick={openNew}>
                 <Plus size={16} aria-hidden="true" />
@@ -331,7 +331,7 @@ export default function Automations() {
             {[
               { step: '1', title: 'Créez le workflow dans n8n', text: 'Ajoutez un nœud « Webhook » (méthode POST) comme point d’entrée.' },
               { step: '2', title: 'Copiez l’URL du webhook', text: 'Utilisez l’URL de production ou de test affichée par n8n.' },
-              { step: '3', title: 'Ajoutez-la dans JARVIS', text: 'Nommez l’automatisation, enregistrez, puis cliquez sur « Exécuter ».' },
+              { step: '3', title: 'Ajoutez-la dans l’application', text: 'Nommez l’automatisation, enregistrez, puis cliquez sur « Exécuter ».' },
             ].map((item) => (
               <div key={item.step} className="rounded-xl border border-border/60 bg-white/[0.02] p-3.5">
                 <span className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-accent/30 bg-accent/10 text-[11px] font-semibold text-accent-bright">{item.step}</span>
@@ -440,7 +440,7 @@ export default function Automations() {
         onClose={() => setDeleteAutomation(null)}
         onConfirm={confirmDelete}
         title="Supprimer cette automatisation ?"
-        description={deleteAutomation ? `« ${deleteAutomation.name} » et son historique d’exécution seront supprimés de JARVIS. Le workflow n8n lui-même n’est pas modifié.` : ''}
+        description={deleteAutomation ? `« ${deleteAutomation.name} » et son historique d’exécution seront supprimés de l’application. Le workflow n8n lui-même n’est pas modifié.` : ''}
         confirmLabel="Supprimer l’automatisation"
       />
     </div>

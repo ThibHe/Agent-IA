@@ -84,11 +84,42 @@ export function createDemoFinance(now: Date = new Date()): FinanceData {
     });
   }
 
+  const goals: FinanceData['goals'] = [
+    {
+      id: 'demo_g_safety',
+      name: 'Matelas de sécurité',
+      kind: 'safety_net',
+      currency: 'EUR',
+      currentAmount: 6200,
+      targetAmount: 5850,
+      status: 'overfunded',
+      targetDate: null,
+      monthlyExpenses: 1950,
+      targetCoverageMonths: 3,
+      currentCoverageMonths: 3.18,
+      monthlyContribution: 0,
+      updatedAt: iso(now),
+    },
+    {
+      id: 'demo_g_project',
+      name: 'Projet immobilier',
+      kind: 'life_project',
+      currency: 'EUR',
+      currentAmount: 52000,
+      targetAmount: 120000,
+      status: 'on_track',
+      targetDate: '2031-06-15',
+      monthlyContribution: 450,
+      updatedAt: iso(now),
+    },
+  ];
+
   return {
     holdings,
     liabilities,
     transactions,
     snapshots,
+    goals,
     demoMode: true,
     sourceLabel: 'Démonstration',
   };

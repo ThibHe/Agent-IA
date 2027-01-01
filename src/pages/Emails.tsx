@@ -14,7 +14,7 @@ const FEATURES = [
   {
     icon: Search,
     title: 'Liste et recherche',
-    description: 'Lister les messages, filtrer par expéditeur ou mot-clé et ouvrir un message sans quitter JARVIS.',
+    description: 'Lister les messages, filtrer par expéditeur ou mot-clé et ouvrir un message sans quitter l’application.',
   },
   {
     icon: Sparkles,
@@ -44,7 +44,7 @@ export default function Emails() {
       />
 
       <InfoBanner tone="warning" title="Boîte email non connectée">
-        Aucun message n’est chargé, aucun résumé n’est généré et aucune réponse ne peut être envoyée. La connexion se fera par un backend sécurisé avec autorisation OAuth (Gmail ou IMAP). Aucun mot de passe de messagerie n’est demandé dans JARVIS.
+        Aucun message n’est chargé, aucun résumé n’est généré et aucune réponse ne peut être envoyée. La connexion se fera par un backend sécurisé avec autorisation OAuth (Gmail ou IMAP). Aucun mot de passe de messagerie n’est demandé dans l’application.
       </InfoBanner>
 
       {/* Aperçu de l'interface, volontairement inactif */}
@@ -119,7 +119,7 @@ export default function Emails() {
               <li>• Préparation d’une réponse en brouillon, puis confirmation explicite avant tout envoi.</li>
             </ul>
             <p className="mt-3 text-[11px] leading-relaxed text-muted/75">
-              Tant que ce backend n’est pas disponible, JARVIS n’affiche aucun faux message et n’envoie aucun email.
+              Tant que ce backend n’est pas disponible, l’application n’affiche aucun faux message et n’envoie aucun email.
             </p>
           </div>
         </div>

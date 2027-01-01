@@ -20,6 +20,7 @@ import {
   Plus,
   SlidersHorizontal,
   Sparkles,
+  Target,
   TrendingUp,
   Wallet,
   Zap,
@@ -55,8 +56,10 @@ import {
 import { useNow } from '../hooks/useNow';
 import {
   DEFAULT_WIDGETS,
+  GOAL_KIND_META,
   PRIORITY_META,
   WIDGET_LABELS,
+  type Goal,
   type WidgetConfig,
   type WidgetId,
 } from '../types';
@@ -116,6 +119,128 @@ function ChangeLine({ change, label }: { change: ReturnType<typeof netWorthChang
         · {label} · depuis le {formatDate(change.since, 'short')}
       </span>
     </span>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Objectifs Finary
+// ---------------------------------------------------------------------------
+
+const GOAL_STATUS_META: Record<string, { label: string; tone: 'positive' | 'warning' | 'neutral' }> = {
+  on_track: { label: 'Sur la bonne voie', tone: 'positive' },
+  overfunded: { label: 'Objectif atteint', tone: 'positive' },
+  at_risk: { label: 'À surveiller', tone: 'warning' },
+  off_track: { label: 'À surveiller', tone: 'warning' },
+  behind: { label: 'À surveiller', tone: 'warning' },
+};
+
+function goalMoney(value: number, currency: string): string {
+  try {
+    return new Intl.NumberFormat('fr-FR', { style: 'currency', currency, maximumFractionDigits: 0 }).format(value);
+  } catch {
+    return formatCurrency(value);
+  }
+}
+
+function GoalCard({ goal }: { goal: Goal }) {
+  const status = goal.status ? GOAL_STATUS_META[goal.status] : undefined;
+  const percent =
+    goal.currentAmount !== null && goal.targetAmount !== null && goal.targetAmount > 0
+      ? (goal.currentAmount / goal.targetAmount) * 100
+      : null;
+  const barWidth = percent === null ? 0 : Math.max(0, Math.min(100, percent));
+  const details: string[] = [];
+  if (goal.kind === 'safety_net') {
+    if (goal.currentCoverageMonths !== null && goal.currentCoverageMonths !== undefined && goal.targetCoverageMonths !== null && goal.targetCoverageMonths !== undefined) {
+      details.push(`${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 }).format(goal.currentCoverageMonths)} mois couverts sur ${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 }).format(goal.targetCoverageMonths)} mois`);
+    }
+    if (goal.monthlyExpenses !== null && goal.monthlyExpenses !== undefined) {
+      details.push(`Dépenses mensuelles : ${goalMoney(goal.monthlyExpenses, goal.currency)}`);
+    }
+  } else {
+    if (goal.targetDate) details.push(`Échéance : ${formatDate(goal.targetDate, 'month')}`);
+    if (goal.monthlyContribution !== null && goal.monthlyContribution !== undefined && goal.monthlyContribution > 0) {
+      details.push(`Versement prévu : ${goalMoney(goal.monthlyContribution, goal.currency)} / mois`);
+    }
+  }
+  if (percent === null && goal.kind === 'safety_net' && goal.currentCoverageMonths === null) {
+    details.push('Progression non calculable avec les données Finary.');
+  }
+
+  return (
+    <article className="relative flex h-full flex-col overflow-hidden rounded-[22px] border border-accent/20 bg-gradient-to-br from-accent/[0.10] via-white/[0.02] to-transparent p-5 transition-all duration-500 hover:border-accent/45 sm:p-6">
+      <div className="pointer-events-none absolute -right-12 -top-16 h-40 w-40 rounded-full bg-accent/[0.12] blur-3xl" aria-hidden="true" />
+      <header className="relative flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-3">
+          <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-accent/30 bg-accent/10 text-accent-bright">
+            <Target size={18} strokeWidth={1.8} aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <p className="section-kicker">{GOAL_KIND_META[goal.kind]}</p>
+            <h3 className="mt-1 text-balance text-base font-semibold leading-snug tracking-[-0.01em] text-ink">{goal.name}</h3>
+          </div>
+        </div>
+        {status && (
+          <Badge tone={status.tone} className="shrink-0">
+            {status.label}
+          </Badge>
+        )}
+      </header>
+
+      <div className="relative mt-5">
+        {goal.currentAmount !== null ? (
+          <p className="tabular text-[26px] font-semibold leading-none tracking-[-0.03em] text-ink">
+            {goalMoney(goal.currentAmount, goal.currency)}
+            {goal.targetAmount !== null && (
+              <span className="ml-2 text-sm font-normal text-muted">/ {goalMoney(goal.targetAmount, goal.currency)}</span>
+            )}
+          </p>
+        ) : (
+          <p className="text-sm text-muted">Montant actuel non renseigné dans Finary.</p>
+        )}
+        {percent !== null && (
+          <div className="mt-4">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-white/[0.07]" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(barWidth)} aria-label={`Progression de l’objectif ${goal.name}`}>
+              <div className="h-full rounded-full bg-accent-gradient transition-all duration-700" style={{ width: `${barWidth}%` }} />
+            </div>
+            <p className="tabular mt-2 text-[11px] font-medium text-accent-bright">
+              {formatPercent(percent, { decimals: percent >= 100 ? 0 : 1, signed: false })} de l’objectif
+            </p>
+          </div>
+        )}
+      </div>
+
+      {details.length > 0 && (
+        <ul className="relative mt-4 space-y-1 text-[11px] leading-relaxed text-muted">
+          {details.map((detail) => (
+            <li key={detail}>{detail}</li>
+          ))}
+        </ul>
+      )}
+    </article>
+  );
+}
+
+function GoalsSection() {
+  const { finance } = useApp();
+  if (finance.goals.length === 0) return null;
+  return (
+    <section aria-label="Objectifs" className="animate-rise">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <p className="section-kicker">Objectifs</p>
+          <h2 className="mt-2 text-2xl font-semibold tracking-[-0.02em] text-ink sm:text-[28px]">Vos objectifs</h2>
+          <p className="mt-1.5 text-xs leading-relaxed text-muted">
+            {finance.sourceLabel === 'Finary' ? 'Objectifs et progression calculés par Finary, actualisés à chaque synchronisation.' : 'Objectifs enregistrés avec les données affichées.'}
+          </p>
+        </div>
+      </div>
+      <div className="stagger mt-7 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+        {finance.goals.map((goal) => (
+          <GoalCard key={goal.id} goal={goal} />
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -334,7 +459,7 @@ function AutomationsWidget() {
         compact
         icon={Zap}
         title="Aucune automatisation"
-        description="Ajoutez l’URL d’un webhook n8n pour déclencher vos workflows depuis JARVIS."
+        description="Ajoutez l’URL d’un webhook n8n pour déclencher vos workflows depuis l’application."
         action={
           <Link to="/automatisations" className="link-accent text-xs">
             Configurer n8n
@@ -678,6 +803,9 @@ export default function Dashboard() {
           )}
         </KpiCard>
       </section>
+
+      {/* Objectifs Finary */}
+      <GoalsSection />
 
       {/* Graphiques */}
       <section className="panel-soft grid animate-rise overflow-hidden xl:grid-cols-[1.85fr_1fr]">

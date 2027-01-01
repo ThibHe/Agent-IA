@@ -14,6 +14,7 @@ import {
   ACCENTS,
   AI_MODES,
   ASSET_CATEGORIES,
+  DEFAULT_ACCENT,
   DEFAULT_SETTINGS,
   DEFAULT_WIDGETS,
   LIABILITY_TYPE_META,
@@ -29,6 +30,8 @@ import {
   type ChatMessage,
   type Conversation,
   type FinanceData,
+  type Goal,
+  type GoalKind,
   type Holding,
   type Liability,
   type LiabilityType,
@@ -44,6 +47,7 @@ import {
   type WidgetConfig,
 } from '../types';
 import { createDemoFinance } from '../lib/demo';
+import { fetchFinaryStatus, syncFinary } from '../lib/finary';
 import { parseISODate, formatTime, isValidISODate, toNumber, todayISO, uid } from '../lib/format';
 import { clearDocuments } from '../lib/db';
 import { DEFAULT_NEWS_SOURCES } from '../lib/rss';
@@ -65,8 +69,44 @@ export const EMPTY_FINANCE: FinanceData = {
   liabilities: [],
   transactions: [],
   snapshots: [],
+  goals: [],
   demoMode: false,
 };
+
+const PRESENTATION_KEY = 'jarvis.presentation.v1';
+
+function readPresentation(): boolean {
+  try {
+    return window.sessionStorage.getItem(PRESENTATION_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writePresentation(value: boolean): void {
+  try {
+    if (value) window.sessionStorage.setItem(PRESENTATION_KEY, '1');
+    else window.sessionStorage.removeItem(PRESENTATION_KEY);
+  } catch {
+    // sessionStorage indisponible : le mode reste actif tant que l'onglet est ouvert.
+  }
+}
+
+async function hashPin(pin: string, salt: string): Promise<string> {
+  const data = new TextEncoder().encode(`${salt}:${pin}`);
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function randomSalt(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
 
 const EMPTY_AGENDA = { events: [] as AgendaEvent[], tasks: [] as TaskItem[] };
 
@@ -95,6 +135,7 @@ function mergeSettings(raw: unknown): Settings {
   const r = isRecord(raw) ? raw : {};
   const aiRaw = isRecord(r.ai) ? r.ai : {};
   const finaryRaw = isRecord(r.finary) ? r.finary : {};
+  const securityRaw = isRecord(r.security) ? r.security : {};
   const notificationsRaw = isRecord(r.notifications) ? r.notifications : {};
   const dashboardRaw = isRecord(r.dashboard) ? r.dashboard : {};
 
@@ -109,7 +150,7 @@ function mergeSettings(raw: unknown): Settings {
     };
   });
 
-  const accent: AccentId = typeof r.accent === 'string' && r.accent in ACCENTS ? (r.accent as AccentId) : 'rose';
+  const accent: AccentId = typeof r.accent === 'string' && r.accent in ACCENTS ? (r.accent as AccentId) : DEFAULT_ACCENT;
   const baseUrl = typeof aiRaw.baseUrl === 'string' ? aiRaw.baseUrl : '';
   const model = typeof aiRaw.model === 'string' ? aiRaw.model : '';
   const allowedStatuses: AiStatus[] = ['not_configured', 'unverified', 'connected', 'error'];
@@ -132,6 +173,10 @@ function mergeSettings(raw: unknown): Settings {
     },
     finary: {
       backendUrl: typeof finaryRaw.backendUrl === 'string' ? finaryRaw.backendUrl : '',
+    },
+    security: {
+      pinHash: securityRaw.pinHash === null || securityRaw.pinHash === undefined ? null : typeof securityRaw.pinHash === 'string' && securityRaw.pinHash ? securityRaw.pinHash : null,
+      pinSalt: securityRaw.pinSalt === null || securityRaw.pinSalt === undefined ? null : typeof securityRaw.pinSalt === 'string' && securityRaw.pinSalt ? securityRaw.pinSalt : null,
     },
     rssProxyUrl: typeof r.rssProxyUrl === 'string' ? r.rssProxyUrl : '',
     notifications: {
@@ -205,11 +250,37 @@ function normalizeFinance(raw: unknown): FinanceData {
       };
     });
 
+  const goals: Goal[] = asArray<unknown>(r.goals)
+    .filter(isRecord)
+    .filter((item) => typeof item.id === 'string' && typeof item.name === 'string')
+    .map((item) => {
+      const kind: GoalKind = item.kind === 'safety_net' || item.kind === 'life_project' ? item.kind : 'autre';
+      const nullableNumber = (value: unknown): number | null => (value === null || value === undefined ? null : toNumber(value));
+      return {
+        id: item.id as string,
+        name: item.name as string,
+        kind,
+        currency: typeof item.currency === 'string' && item.currency ? item.currency : 'EUR',
+        currentAmount: nullableNumber(item.currentAmount),
+        targetAmount: nullableNumber(item.targetAmount),
+        status: typeof item.status === 'string' ? item.status : null,
+        targetDate: typeof item.targetDate === 'string' ? item.targetDate : null,
+        monthlyContribution: nullableNumber(item.monthlyContribution),
+        monthlyExpenses: nullableNumber(item.monthlyExpenses),
+        targetCoverageMonths: nullableNumber(item.targetCoverageMonths),
+        currentCoverageMonths: nullableNumber(item.currentCoverageMonths),
+        requiredAnnualReturn: nullableNumber(item.requiredAnnualReturn),
+        expectedAnnualReturn: nullableNumber(item.expectedAnnualReturn),
+        updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : undefined,
+      };
+    });
+
   return {
     holdings,
     liabilities,
     transactions,
     snapshots,
+    goals,
     demoMode: r.demoMode === true,
     sourceLabel: typeof r.sourceLabel === 'string' ? r.sourceLabel : undefined,
   };
@@ -366,6 +437,13 @@ interface AppContextValue {
   updateSettings: (patch: Partial<Settings>) => void;
   updateAi: (patch: Partial<AiSettings>) => void;
 
+  /** Mode présentation : lecture seule, aucune modification des données n'est possible. */
+  presentation: boolean;
+  hasPin: boolean;
+  enablePresentation: () => void;
+  exitPresentation: (pin: string) => Promise<boolean>;
+  setSecurityPin: (pin: string | null) => Promise<void>;
+
   finance: FinanceData;
   setFinance: Dispatch<SetStateAction<FinanceData>>;
   addTransaction: (transaction: Omit<Transaction, 'id'>) => void;
@@ -413,17 +491,34 @@ function titleFromText(text: string): string {
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = usePersistentState<Settings>(STORAGE_KEYS.settings, loadSettings);
-  const [finance, setFinance] = usePersistentState<FinanceData>(STORAGE_KEYS.finance, loadFinance);
+  const [finance, setFinanceBase] = usePersistentState<FinanceData>(STORAGE_KEYS.finance, loadFinance);
   const [agenda, setAgenda] = usePersistentState<typeof EMPTY_AGENDA>(STORAGE_KEYS.agenda, loadAgenda);
-  const [news, setNews] = usePersistentState<NewsState>(STORAGE_KEYS.news, loadNews);
-  const [automations, setAutomations] = usePersistentState<Automation[]>(STORAGE_KEYS.automations, loadAutomations);
+  const [news, setNewsBase] = usePersistentState<NewsState>(STORAGE_KEYS.news, loadNews);
+  const [automations, setAutomationsBase] = usePersistentState<Automation[]>(STORAGE_KEYS.automations, loadAutomations);
   const [chat, setChat] = usePersistentState<ChatState>(STORAGE_KEYS.chat, loadChat);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const remindedRef = useRef<Set<string>>(new Set(asArray<unknown>(readJSON<unknown>(STORAGE_KEYS.reminded)).filter((id): id is string => typeof id === 'string')));
+  const [presentation, setPresentation] = useState<boolean>(readPresentation);
+  const presentationRef = useRef(presentation);
+  const financeRef = useRef(finance);
+  const settingsRef = useRef(settings);
+
+  useEffect(() => {
+    presentationRef.current = presentation;
+    writePresentation(presentation);
+  }, [presentation]);
+
+  useEffect(() => {
+    financeRef.current = finance;
+  }, [finance]);
+
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
 
   // Apparence : variables CSS, réduction des animations, titre de l'onglet.
   useEffect(() => {
-    const accent = ACCENTS[settings.accent] ?? ACCENTS.rose;
+    const accent = ACCENTS[settings.accent] ?? ACCENTS[DEFAULT_ACCENT];
     const root = document.documentElement;
     root.style.setProperty('--accent', accent.accent);
     root.style.setProperty('--accent-bright', accent.bright);
@@ -445,8 +540,74 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }, 4200);
   }, []);
 
+  // Verrou global du mode présentation : toute écriture est refusée.
+  const blocked = useCallback((): boolean => {
+    if (!presentationRef.current) return false;
+    toast('Mode présentation : les modifications sont désactivées.', 'info');
+    return true;
+  }, [toast]);
+
+  const setFinance = useCallback<Dispatch<SetStateAction<FinanceData>>>(
+    (value) => {
+      if (blocked()) return;
+      setFinanceBase(value);
+    },
+    [blocked, setFinanceBase],
+  );
+
+  const setNews = useCallback<Dispatch<SetStateAction<NewsState>>>(
+    (value) => {
+      if (blocked()) return;
+      setNewsBase(value);
+    },
+    [blocked, setNewsBase],
+  );
+
+  const setAutomations = useCallback<Dispatch<SetStateAction<Automation[]>>>(
+    (value) => {
+      if (blocked()) return;
+      setAutomationsBase(value);
+    },
+    [blocked, setAutomationsBase],
+  );
+
+  const enablePresentation = useCallback(() => {
+    setPresentation(true);
+  }, []);
+
+  const exitPresentation = useCallback(async (pin: string): Promise<boolean> => {
+    const { pinHash, pinSalt } = settingsRef.current.security;
+    if (!pinHash || !pinSalt) {
+      setPresentation(false);
+      return true;
+    }
+    try {
+      const hash = await hashPin(pin.trim(), pinSalt);
+      if (hash !== pinHash) return false;
+      setPresentation(false);
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const setSecurityPin = useCallback(
+    async (pin: string | null): Promise<void> => {
+      if (blocked()) return;
+      if (!pin) {
+        setSettings((previous) => ({ ...previous, security: { pinHash: null, pinSalt: null } }));
+        return;
+      }
+      const salt = randomSalt();
+      const hash = await hashPin(pin, salt);
+      setSettings((previous) => ({ ...previous, security: { pinHash: hash, pinSalt: salt } }));
+    },
+    [blocked, setSettings],
+  );
+
   const updateSettings = useCallback(
     (patch: Partial<Settings>) => {
+      if (blocked()) return;
       setSettings((previous) => ({
         ...previous,
         ...patch,
@@ -461,6 +622,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const updateAi = useCallback(
     (patch: Partial<AiSettings>) => {
+      if (blocked()) return;
       setSettings((previous) => {
         const nextAi: AiSettings = { ...previous.ai, ...patch };
         const configChanged = patch.baseUrl !== undefined || patch.model !== undefined;
@@ -482,6 +644,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const addTransaction = useCallback(
     (input: Omit<Transaction, 'id'>) => {
+      if (blocked()) return;
       const transaction: Transaction = { ...input, id: uid('tx') };
       setFinance((previous) => {
         if (transaction.type === 'split' && transaction.holdingId && transaction.quantity && transaction.quantity > 0) {
@@ -509,6 +672,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const removeTransaction = useCallback(
     (id: string) => {
+      if (blocked()) return;
       setFinance((previous) => {
         const transaction = previous.transactions.find((item) => item.id === id);
         if (!transaction) return previous;
@@ -528,13 +692,41 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const loadDemoFinance = useCallback(() => {
+    if (blocked()) return;
     setFinance(createDemoFinance());
-  }, [setFinance]);
+  }, [blocked, setFinance]);
 
   const clearFinance = useCallback(() => {
+    if (blocked()) return;
     setFinance({ ...EMPTY_FINANCE });
     removeKey(STORAGE_KEYS.reminded);
-  }, [setFinance]);
+  }, [blocked, setFinance]);
+
+  // Synchronisation Finary automatique à chaque ouverture du site (refresh compris).
+  useEffect(() => {
+    const backendUrl = settings.finary.backendUrl.trim().replace(/\/+$/, '');
+    if (!backendUrl || presentationRef.current) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const status = await fetchFinaryStatus(backendUrl);
+        if (cancelled || status.status !== 'connected') return;
+        const current = financeRef.current;
+        const isEmpty = current.holdings.length === 0 && current.liabilities.length === 0 && current.snapshots.length === 0 && current.transactions.length === 0;
+        // Ne remplace jamais des données saisies à la main : seulement une source Finary ou des données vides.
+        if (current.sourceLabel !== 'Finary' && !isEmpty) return;
+        const result = await syncFinary(backendUrl);
+        if (cancelled) return;
+        setFinanceBase(result.finance);
+        writeJSON(`${STORAGE_KEYS.settings}.finary.connection`, { ...result.connection, scopes: status.scopes });
+      } catch {
+        // Backend injoignable : les données locales déjà enregistrées restent affichées.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.finary.backendUrl]);
 
   // -------------------------------------------------------------------------
   // Agenda : rappels navigateur (si autorisés et activés)
@@ -542,6 +734,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const setEvents = useCallback<Dispatch<SetStateAction<AgendaEvent[]>>>(
     (value) => {
+      if (blocked()) return;
       setAgenda((previous) => ({
         ...previous,
         events: typeof value === 'function' ? (value as (prev: AgendaEvent[]) => AgendaEvent[])(previous.events) : value,
@@ -552,6 +745,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const setTasks = useCallback<Dispatch<SetStateAction<TaskItem[]>>>(
     (value) => {
+      if (blocked()) return;
       setAgenda((previous) => ({
         ...previous,
         tasks: typeof value === 'function' ? (value as (prev: TaskItem[]) => TaskItem[])(previous.tasks) : value,
@@ -609,6 +803,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const createConversation = useCallback(
     (mode: AiMode = 'general'): string => {
+      if (blocked()) return '';
       const id = uid('conv');
       const now = new Date().toISOString();
       setChat((previous) => ({
@@ -622,6 +817,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const deleteConversation = useCallback(
     (id: string) => {
+      if (blocked()) return;
       setChat((previous) => {
         const conversations = previous.conversations.filter((conversation) => conversation.id !== id);
         const activeConversationId =
@@ -634,6 +830,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const renameConversation = useCallback(
     (id: string, title: string) => {
+      if (blocked()) return;
       const clean = title.trim().slice(0, 80);
       if (!clean) return;
       setChat((previous) => ({
@@ -648,6 +845,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const setConversationMode = useCallback(
     (id: string, mode: AiMode) => {
+      if (blocked()) return;
       setChat((previous) => ({
         ...previous,
         conversations: previous.conversations.map((conversation) =>
@@ -660,6 +858,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const addMessage = useCallback(
     (conversationId: string, message: ChatMessage) => {
+      if (blocked()) return;
       setChat((previous) => ({
         ...previous,
         conversations: previous.conversations.map((conversation) => {
@@ -680,6 +879,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const updateMessage = useCallback(
     (conversationId: string, messageId: string, patch: Partial<ChatMessage>) => {
+      if (blocked()) return;
       setChat((previous) => ({
         ...previous,
         conversations: previous.conversations.map((conversation) =>
@@ -716,8 +916,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const importBackup = useCallback(
     (raw: unknown): { ok: boolean; error?: string } => {
+      if (blocked()) return { ok: false, error: 'Mode présentation : les modifications sont désactivées.' };
       if (!isRecord(raw) || raw.app !== 'jarvis' || raw.version !== 1) {
-        return { ok: false, error: "Ce fichier n'est pas une sauvegarde JARVIS valide (version 1 attendue)." };
+        return { ok: false, error: "Ce fichier n'est pas une sauvegarde valide (application « jarvis », version 1 attendue)." };
       }
       if (!isRecord(raw.finance) || !isRecord(raw.agenda)) {
         return { ok: false, error: 'La sauvegarde est incomplète : données financières ou agenda manquants.' };
@@ -857,6 +1058,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }
 
   const resetAll = useCallback(async () => {
+    if (blocked()) return;
     setSettings(mergeSettings(DEFAULT_SETTINGS));
     setFinance({ ...EMPTY_FINANCE });
     setAgenda({ events: [], tasks: [] });
@@ -878,6 +1080,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       settings,
       updateSettings,
       updateAi,
+      presentation,
+      hasPin: Boolean(settings.security.pinHash),
+      enablePresentation,
+      exitPresentation,
+      setSecurityPin,
       finance,
       setFinance,
       addTransaction,
@@ -912,6 +1119,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       settings,
       updateSettings,
       updateAi,
+      presentation,
+      enablePresentation,
+      exitPresentation,
+      setSecurityPin,
       finance,
       setFinance,
       addTransaction,
