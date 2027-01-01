@@ -12,7 +12,7 @@ type WealthView = 'ensemble' | 'operations' | 'investissements';
 
 const VIEWS: { id: WealthView; label: string; hint: string; icon: LucideIcon }[] = [
   { id: 'ensemble', label: 'Vue d’ensemble', hint: 'Patrimoine, répartition et relevés', icon: Landmark },
-  { id: 'operations', label: 'Crédits & opérations', hint: 'Crédits et journal des opérations', icon: CreditCard },
+  { id: 'operations', label: 'Crédits & opérations', hint: 'Crédits et échéancier', icon: CreditCard },
   { id: 'investissements', label: 'Investissements', hint: 'Positions et performances', icon: TrendingUp },
 ];
 
@@ -55,7 +55,7 @@ export default function Wealth() {
         eyebrow="Finances personnelles"
         icon={Landmark}
         title="Patrimoine"
-        subtitle="Vos crédits, opérations, investissements et relevés réunis dans une seule vue. Les montants proviennent uniquement de vos saisies ou d’une synchronisation autorisée."
+        subtitle="Vos crédits, échéancier, investissements et relevés réunis dans une seule vue. Les montants proviennent uniquement de vos saisies ou d’une synchronisation autorisée."
         actions={
           <Link to="/finary" className="btn-secondary">
             <ShieldCheck size={16} aria-hidden="true" />

@@ -77,6 +77,8 @@ function KpiCard({
   tone = 'default',
   children,
   footer,
+  to,
+  linkLabel,
 }: {
   icon: LucideIcon;
   label: string;
@@ -84,9 +86,12 @@ function KpiCard({
   tone?: 'default' | 'positive' | 'negative';
   children?: ReactNode;
   footer?: ReactNode;
+  to?: string;
+  linkLabel?: string;
 }) {
-  return (
-    <article className="group relative flex h-full flex-col border-t border-white/[0.08] pt-6 transition-colors duration-500 hover:border-accent/50">
+  const className = 'group relative flex h-full flex-col border-t border-white/[0.08] pt-6 transition-colors duration-500 hover:border-accent/50';
+  const body = (
+    <>
       <div className="pointer-events-none absolute -inset-x-6 -top-8 h-36 rounded-full bg-accent/[0.07] opacity-0 blur-3xl transition-opacity duration-700 group-hover:opacity-100" aria-hidden="true" />
       <div className="relative flex items-center justify-between gap-3">
         <p className="section-kicker">{label}</p>
@@ -102,8 +107,22 @@ function KpiCard({
       </p>
       <div className="relative mt-3.5 text-xs leading-relaxed text-muted">{children}</div>
       {footer && <div className="relative mt-auto pt-6">{footer}</div>}
-    </article>
+      {to && (
+        <span className="relative mt-4 inline-flex items-center gap-1 self-start text-[11px] font-medium text-accent-bright opacity-80 transition-opacity duration-300 group-hover:opacity-100">
+          {linkLabel ?? 'Ouvrir'}
+          <ArrowUpRight size={12} aria-hidden="true" />
+        </span>
+      )}
+    </>
   );
+  if (to) {
+    return (
+      <Link to={to} className={`${className} rounded-t-none focus-visible:ring-2 focus-visible:ring-accent/50`} aria-label={linkLabel ? `${label} — ${linkLabel}` : label}>
+        {body}
+      </Link>
+    );
+  }
+  return <article className={className}>{body}</article>;
 }
 
 function ChangeLine({ change, label }: { change: ReturnType<typeof netWorthChange>; label: string }) {
@@ -694,6 +713,32 @@ export default function Dashboard() {
             <p className="mt-8 max-w-2xl text-balance text-xl font-medium leading-snug text-ink sm:text-2xl">
               {greeting(now)}, que puis-je faire pour vous aujourd’hui ?
             </p>
+            <nav className="mt-6 flex flex-wrap gap-2" aria-label="Accès rapides">
+              <Link
+                to="/patrimoine?vue=operations"
+                className="chip !px-3 !py-1.5 !text-xs hover:border-accent/50 hover:text-ink"
+              >
+                <CreditCard size={14} aria-hidden="true" />
+                Crédits{finance.liabilities.length > 0 ? ` (${finance.liabilities.length})` : ''}
+                <ArrowUpRight size={12} aria-hidden="true" />
+              </Link>
+              <Link
+                to="/patrimoine?vue=investissements"
+                className="chip !px-3 !py-1.5 !text-xs hover:border-accent/50 hover:text-ink"
+              >
+                <TrendingUp size={14} aria-hidden="true" />
+                Investissements{finance.holdings.length > 0 ? ` (${finance.holdings.length})` : ''}
+                <ArrowUpRight size={12} aria-hidden="true" />
+              </Link>
+              <Link
+                to="/patrimoine"
+                className="chip !px-3 !py-1.5 !text-xs hover:border-accent/50 hover:text-ink"
+              >
+                <Landmark size={14} aria-hidden="true" />
+                Patrimoine
+                <ArrowUpRight size={12} aria-hidden="true" />
+              </Link>
+            </nav>
           </div>
           <div className="flex flex-wrap items-center gap-3 lg:flex-col lg:items-end lg:pb-1">
             <div className="inline-flex items-center gap-2.5 text-xs text-muted">
@@ -757,6 +802,8 @@ export default function Dashboard() {
           icon={Landmark}
           label="Patrimoine net"
           value={hasData ? formatCurrency(summary.netWorth) : '—'}
+          to="/patrimoine"
+          linkLabel="Voir le patrimoine"
           footer={nwSeries.length >= 2 ? <Sparkline data={nwSeries} /> : <p className="text-[11px] text-muted/70">Aucun historique à tracer pour l’instant.</p>}
         >
           {hasData ? <ChangeLine change={nwChange} label={periodLabel} /> : <span>Saisissez vos actifs et crédits pour calculer votre patrimoine.</span>}
@@ -766,6 +813,8 @@ export default function Dashboard() {
           icon={TrendingUp}
           label="Portefeuille d’investissements"
           value={finance.holdings.length > 0 ? formatCurrency(portfolio.value) : '—'}
+          to="/patrimoine?vue=investissements"
+          linkLabel="Voir les investissements"
           footer={pfSeries.length >= 2 ? <Sparkline data={pfSeries} /> : <p className="text-[11px] text-muted/70">Aucun historique de portefeuille à tracer.</p>}
         >
           {finance.holdings.length > 0 ? (
@@ -784,7 +833,13 @@ export default function Dashboard() {
           )}
         </KpiCard>
 
-        <KpiCard icon={CreditCard} label="Dettes" value={finance.liabilities.length > 0 ? formatCurrency(summary.liabilities) : '—'}>
+        <KpiCard
+          icon={CreditCard}
+          label="Dettes"
+          value={finance.liabilities.length > 0 ? formatCurrency(summary.liabilities) : '—'}
+          to="/patrimoine?vue=operations"
+          linkLabel="Voir les crédits"
+        >
           {finance.liabilities.length > 0 ? (
             <span className="flex flex-col gap-1">
               <span>
@@ -795,7 +850,7 @@ export default function Dashboard() {
               </span>
             </span>
           ) : (
-            <span>Aucun crédit saisi. Ajoutez vos emprunts dans l’onglet Crédits & opérations.</span>
+            <span>Aucun crédit enregistré. Ouvrez la page Crédits pour le détail et l’échéancier.</span>
           )}
         </KpiCard>
 
@@ -804,6 +859,8 @@ export default function Dashboard() {
           label="Performance des investissements"
           value={portfolio.performance !== null ? formatPercent(portfolio.performance) : '—'}
           tone={portfolio.performance === null ? 'default' : portfolio.performance >= 0 ? 'positive' : 'negative'}
+          to="/patrimoine?vue=investissements"
+          linkLabel="Voir les investissements"
           footer={nwSeries.length >= 2 ? <Sparkline data={nwSeries} tone={nwChange && nwChange.absolute < 0 ? 'negative' : nwChange && nwChange.absolute > 0 ? 'positive' : 'accent'} /> : <p className="text-[11px] text-muted/70">Ajoutez des relevés pour suivre la variation.</p>}
         >
           {portfolio.performance !== null ? (

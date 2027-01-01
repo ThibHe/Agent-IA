@@ -1,41 +1,84 @@
 import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Link, useSearchParams } from 'react-router-dom';
+import { Area, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import clsx from 'clsx';
-import {
-  BookOpen,
-  CreditCard,
-  Info,
-  Pencil,
-  Plus,
-  Search,
-  Trash2,
-  TrendingUp,
-} from 'lucide-react';
+import { ArrowUpRight, CalendarClock, CreditCard, TrendingUp } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { netWorthSummary } from '../lib/finance';
-import {
-  formatCurrency,
-  formatDate,
-  formatPercent,
-  round2,
-  todayISO,
-  uid,
-} from '../lib/format';
+import { formatCurrency, formatDate, formatPercent, round2, uid } from '../lib/format';
 import {
   LIABILITY_TYPE_META,
-  TRANSACTION_TYPE_META,
+  type Holding,
   type Liability,
   type LiabilityType,
-  type Transaction,
-  type TransactionType,
 } from '../types';
-import { Badge, ConfirmDialog, EmptyState, InfoBanner, Modal, PageHeader } from '../components/ui';
+import { Badge, EmptyState, InfoBanner, Modal, PageHeader } from '../components/ui';
 import { useReducedMotion } from '../hooks/useReducedMotion';
 
-type TabId = 'liabilities' | 'journal';
+type TabId = 'liabilities' | 'schedule';
 
-const EDITABLE_TRANSACTION_TYPES: TransactionType[] = ['buy', 'sell', 'deposit', 'withdrawal', 'dividend', 'fee', 'other'];
+// ---------------------------------------------------------------------------
+// Lien entre un crédit et l'actif qu'il finance (ex. crédit SCPI → Corum Origin)
+// ---------------------------------------------------------------------------
+
+const NAME_STOP_WORDS = new Set([
+  'credit',
+  'conso',
+  'consommation',
+  'dedie',
+  'dediee',
+  'de',
+  'du',
+  'des',
+  'la',
+  'le',
+  'les',
+  'scpi',
+  'immobilier',
+  'immobiliere',
+  'pret',
+  'loan',
+  'pour',
+  'avec',
+  'sur',
+]);
+
+function nameTokens(value: string): string[] {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length >= 3 && !NAME_STOP_WORDS.has(token));
+}
+
+/** Retourne l'actif financé par le crédit, ou null si aucun ne correspond. */
+function linkedHolding(liability: Liability, holdings: Holding[]): Holding | null {
+  const loanTokens = nameTokens(liability.name);
+  for (const holding of holdings) {
+    const tokens = nameTokens(holding.name);
+    if (tokens.length > 0 && tokens.every((token) => loanTokens.includes(token))) return holding;
+  }
+  if (/scpi/i.test(liability.name)) {
+    const scpis = holdings.filter((holding) => holding.category === 'scpi');
+    if (scpis.length === 1) return scpis[0];
+  }
+  return null;
+}
+
+function LinkedHoldingLink({ holding }: { holding: Holding | null }) {
+  if (!holding) return <span className="text-muted">—</span>;
+  return (
+    <Link
+      to="/patrimoine?vue=investissements"
+      className="inline-flex items-center gap-1 text-accent-bright underline-offset-4 transition-colors hover:text-ink hover:underline focus-visible:ring-2 focus-visible:ring-accent/50"
+      title="Ouvrir l’actif dans Investissements"
+    >
+      {holding.name}
+      <ArrowUpRight size={12} aria-hidden="true" />
+    </Link>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Formulaire : dette
@@ -166,254 +209,19 @@ function LiabilityModal({
 }
 
 // ---------------------------------------------------------------------------
-// Formulaire : opération du journal
-// ---------------------------------------------------------------------------
-
-function TransactionModal({
-  open,
-  transaction,
-  holdings,
-  onClose,
-  onSave,
-}: {
-  open: boolean;
-  transaction: Transaction | null;
-  holdings: { id: string; name: string; symbol: string }[];
-  onClose: () => void;
-  onSave: (input: Omit<Transaction, 'id'>, editingId?: string) => void;
-}) {
-  const [type, setType] = useState<TransactionType>('buy');
-  const [date, setDate] = useState(todayISO());
-  const [label, setLabel] = useState('');
-  const [amount, setAmount] = useState('');
-  const [holdingId, setHoldingId] = useState('');
-  const [quantity, setQuantity] = useState('');
-  const [unitPrice, setUnitPrice] = useState('');
-  const [note, setNote] = useState('');
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (!open) return;
-    setType(transaction && transaction.type !== 'split' ? transaction.type : 'buy');
-    setDate(transaction?.date ?? todayISO());
-    setLabel(transaction?.label ?? '');
-    setAmount(transaction ? String(transaction.amount) : '');
-    setHoldingId(transaction?.holdingId ?? '');
-    setQuantity(transaction?.quantity !== undefined ? String(transaction.quantity) : '');
-    setUnitPrice(transaction?.unitPrice !== undefined ? String(transaction.unitPrice) : '');
-    setNote(transaction?.note ?? '');
-    setError('');
-  }, [open, transaction]);
-
-  const showQuantity = type === 'buy' || type === 'sell';
-  const flowHint =
-    type === 'deposit' || type === 'withdrawal'
-      ? 'Ce mouvement est compté comme flux externe dans la performance pondérée (Modified Dietz). Il ne modifie pas automatiquement vos positions.'
-      : null;
-
-  const handleQuantityChange = (nextQuantity: string, nextUnitPrice: string) => {
-    setQuantity(nextQuantity);
-    setUnitPrice(nextUnitPrice);
-    if (showQuantity) {
-      const q = Number(nextQuantity);
-      const p = Number(nextUnitPrice);
-      if (nextQuantity.trim() !== '' && nextUnitPrice.trim() !== '' && Number.isFinite(q) && Number.isFinite(p) && q > 0 && p >= 0) {
-        setAmount(String(round2(q * p)));
-      }
-    }
-  };
-
-  const handleSubmit = (event: FormEvent) => {
-    event.preventDefault();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      setError('La date est obligatoire.');
-      return;
-    }
-    if (!label.trim()) {
-      setError('Le libellé est obligatoire.');
-      return;
-    }
-    const amountValue = Number(amount);
-    if (amount.trim() === '' || !Number.isFinite(amountValue) || amountValue < 0) {
-      setError('Le montant doit être un nombre positif ou nul.');
-      return;
-    }
-    let quantityValue: number | undefined;
-    let unitPriceValue: number | undefined;
-    if (showQuantity && quantity.trim() !== '') {
-      quantityValue = Number(quantity);
-      if (!Number.isFinite(quantityValue) || quantityValue < 0) {
-        setError('La quantité doit être un nombre positif ou nul.');
-        return;
-      }
-    }
-    if (showQuantity && unitPrice.trim() !== '') {
-      unitPriceValue = Number(unitPrice);
-      if (!Number.isFinite(unitPriceValue) || unitPriceValue < 0) {
-        setError('Le prix unitaire doit être un nombre positif ou nul.');
-        return;
-      }
-    }
-    onSave(
-      {
-        date,
-        label: label.trim(),
-        type,
-        amount: round2(amountValue),
-        holdingId: holdingId || null,
-        quantity: quantityValue,
-        unitPrice: unitPriceValue,
-        note: note.trim() || undefined,
-      },
-      transaction?.id,
-    );
-  };
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={transaction ? 'Modifier l’opération' : 'Ajouter une opération'}
-      description="Achats, ventes, versements, retraits, dividendes et frais. Pour un split, utilisez le bouton « Split » dans l’onglet Investissements."
-      size="lg"
-      footer={
-        <>
-          <button type="button" className="btn-secondary" onClick={onClose}>
-            Annuler
-          </button>
-          <button type="submit" form="transaction-form" className="btn-primary">
-            {transaction ? 'Enregistrer' : 'Ajouter au journal'}
-          </button>
-        </>
-      }
-    >
-      <form id="transaction-form" onSubmit={handleSubmit} className="grid gap-4 sm:grid-cols-2" noValidate>
-        <div>
-          <label htmlFor="tx-type" className="label">
-            Type d’opération
-          </label>
-          <select
-            id="tx-type"
-            className="input"
-            value={type}
-            onChange={(event) => setType(event.target.value as TransactionType)}
-          >
-            {EDITABLE_TRANSACTION_TYPES.map((item) => (
-              <option key={item} value={item}>
-                {TRANSACTION_TYPE_META[item].label}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label htmlFor="tx-date" className="label">
-            Date *
-          </label>
-          <input id="tx-date" type="date" className="input" value={date} max={todayISO()} onChange={(event) => setDate(event.target.value)} />
-        </div>
-        <div className="sm:col-span-2">
-          <label htmlFor="tx-label" className="label">
-            Libellé *
-          </label>
-          <input id="tx-label" className="input" value={label} onChange={(event) => setLabel(event.target.value)} placeholder="Ex. Versement mensuel PEA" autoFocus maxLength={120} />
-        </div>
-        <div>
-          <label htmlFor="tx-amount" className="label">
-            Montant (€) *
-          </label>
-          <input id="tx-amount" type="number" step="0.01" min="0" className="input tabular" value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="decimal" placeholder="0,00" />
-        </div>
-        <div>
-          <label htmlFor="tx-holding" className="label">
-            Actif lié — facultatif
-          </label>
-          <select id="tx-holding" className="input" value={holdingId} onChange={(event) => setHoldingId(event.target.value)}>
-            <option value="">Aucun actif</option>
-            {holdings.map((holding) => (
-              <option key={holding.id} value={holding.id}>
-                {holding.name}
-                {holding.symbol ? ` (${holding.symbol})` : ''}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {showQuantity && (
-          <>
-            <div>
-              <label htmlFor="tx-quantity" className="label">
-                Quantité — facultatif
-              </label>
-              <input
-                id="tx-quantity"
-                type="number"
-                step="any"
-                min="0"
-                className="input tabular"
-                value={quantity}
-                onChange={(event) => handleQuantityChange(event.target.value, unitPrice)}
-                inputMode="decimal"
-                placeholder="Ex. 5"
-              />
-            </div>
-            <div>
-              <label htmlFor="tx-unit-price" className="label">
-                Prix unitaire (€) — facultatif
-              </label>
-              <input
-                id="tx-unit-price"
-                type="number"
-                step="0.01"
-                min="0"
-                className="input tabular"
-                value={unitPrice}
-                onChange={(event) => handleQuantityChange(quantity, event.target.value)}
-                inputMode="decimal"
-                placeholder="Ex. 512,30"
-              />
-            </div>
-            <p className="text-[11px] leading-relaxed text-muted sm:col-span-2">
-              Le montant est calculé automatiquement à partir de la quantité et du prix unitaire lorsque les deux sont renseignés. La position n’est pas modifiée automatiquement : mettez à jour l’actif dans l’onglet Investissements.
-            </p>
-          </>
-        )}
-
-        {flowHint && (
-          <p className="flex items-start gap-2 rounded-xl border border-sky-400/20 bg-sky-400/[0.05] px-3 py-2.5 text-[11px] leading-relaxed text-sky-100/90 sm:col-span-2">
-            <Info size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
-            {flowHint}
-          </p>
-        )}
-
-        <div className="sm:col-span-2">
-          <label htmlFor="tx-note" className="label">
-            Note — facultatif
-          </label>
-          <textarea id="tx-note" className="input min-h-[76px] resize-y" value={note} onChange={(event) => setNote(event.target.value)} placeholder="Contexte, référence, frais…" maxLength={300} />
-        </div>
-        {error && (
-          <p className="text-sm text-negative sm:col-span-2" role="alert">
-            {error}
-          </p>
-        )}
-      </form>
-    </Modal>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Échéancier prévisionnel des crédits
 // ---------------------------------------------------------------------------
 
 interface SchedulePoint {
   month: string;
   remaining: number;
-  repaid: number;
+  principalRepaid: number;
   interestPaid: number;
 }
 
 interface LoanSchedule {
   points: SchedulePoint[];
+  totalPrincipal: number;
   totalInterest: number;
   endMonth: string;
 }
@@ -439,7 +247,7 @@ function buildLoanSchedule(liability: Liability): LoanSchedule | null {
   let balance = principal;
   let interestPaid = 0;
   const start = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
-  const points: SchedulePoint[] = [{ month: monthKey(start), remaining: round2(balance), repaid: 0, interestPaid: 0 }];
+  const points: SchedulePoint[] = [{ month: monthKey(start), remaining: round2(balance), principalRepaid: 0, interestPaid: 0 }];
   let monthIndex = 0;
   while (balance > 0.005 && monthIndex < 600) {
     monthIndex += 1;
@@ -451,12 +259,12 @@ function buildLoanSchedule(liability: Liability): LoanSchedule | null {
     points.push({
       month: monthKey(addMonths(start, monthIndex)),
       remaining: round2(balance),
-      repaid: round2(principal - balance + interestPaid),
+      principalRepaid: round2(principal - balance),
       interestPaid: round2(interestPaid),
     });
   }
   if (balance > 0.005) return null;
-  return { points, totalInterest: interestPaid, endMonth: points[points.length - 1].month };
+  return { points, totalPrincipal: principal, totalInterest: interestPaid, endMonth: points[points.length - 1].month };
 }
 
 function formatMonthLabel(key: string): string {
@@ -465,16 +273,25 @@ function formatMonthLabel(key: string): string {
   return new Intl.DateTimeFormat('fr-FR', { month: 'short', year: '2-digit' }).format(new Date(year, month - 1, 1));
 }
 
+function formatMonthLong(key: string): string {
+  const [year, month] = key.split('-').map(Number);
+  if (!year || !month) return key;
+  return new Intl.DateTimeFormat('fr-FR', { month: 'short', year: 'numeric' }).format(new Date(year, month - 1, 1));
+}
+
 function formatScheduleAmount(value: number): string {
   if (Math.abs(value) >= 1_000_000) return `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 }).format(value / 1_000_000)} M€`;
   if (Math.abs(value) >= 1_000) return `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(value / 1_000)} k€`;
   return `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(value)} €`;
 }
 
+const CAPITAL_COLOR = '#38BDF8';
+const INTEREST_COLOR = '#F59E0B';
+
 function LoanScheduleCard({ liabilities }: { liabilities: Liability[] }) {
   const reduceMotion = useReducedMotion();
-  const gradientId = `loan-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
-  const [view, setView] = useState<'remaining' | 'repaid'>('remaining');
+  const capitalGradientId = `loan-cap-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
+  const interestGradientId = `loan-int-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
   const today = useMemo(() => new Date(), []);
   const overview = useMemo(() => {
     const schedules = liabilities.map(buildLoanSchedule).filter((item): item is LoanSchedule => item !== null);
@@ -484,15 +301,20 @@ function LoanScheduleCard({ liabilities }: { liabilities: Liability[] }) {
     const points: SchedulePoint[] = [];
     for (let index = 0; index < maxLength; index += 1) {
       let remaining = 0;
-      let repaid = 0;
+      let principalRepaid = 0;
       let interestPaid = 0;
       for (const schedule of schedules) {
         const point = schedule.points[Math.min(index, schedule.points.length - 1)];
         remaining += point.remaining;
-        repaid += point.repaid;
+        principalRepaid += point.principalRepaid;
         interestPaid += point.interestPaid;
       }
-      points.push({ month: monthKey(addMonths(start, index)), remaining: round2(remaining), repaid: round2(repaid), interestPaid: round2(interestPaid) });
+      points.push({
+        month: monthKey(addMonths(start, index)),
+        remaining: round2(remaining),
+        principalRepaid: round2(principalRepaid),
+        interestPaid: round2(interestPaid),
+      });
     }
     return {
       points,
@@ -505,8 +327,6 @@ function LoanScheduleCard({ liabilities }: { liabilities: Liability[] }) {
 
   if (liabilities.length === 0) return null;
 
-  const dataKey = view === 'remaining' ? 'remaining' : 'repaid';
-  const loading = view === 'remaining' ? 'Capital restant dû' : 'Total remboursé';
   const totalRemaining = liabilities.reduce((sum, item) => sum + item.balance, 0);
 
   return (
@@ -519,22 +339,20 @@ function LoanScheduleCard({ liabilities }: { liabilities: Liability[] }) {
           </p>
         </div>
         {overview && (
-          <div className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-border bg-white/[0.025] p-1" role="group" aria-label="Indicateur affiché sur le graphique">
-            {(['remaining', 'repaid'] as const).map((item) => (
-              <button
-                key={item}
-                type="button"
-                onClick={() => setView(item)}
-                aria-pressed={view === item}
-                className={clsx(
-                  'rounded-lg px-3 py-1.5 text-xs font-medium transition-all focus-visible:ring-2 focus-visible:ring-accent/50',
-                  view === item ? 'bg-accent/20 text-ink shadow-inset' : 'text-muted hover:text-ink',
-                )}
-              >
-                {item === 'remaining' ? 'Capital restant dû' : 'Total remboursé'}
-              </button>
-            ))}
-          </div>
+          <ul className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-muted" aria-label="Légende du graphique">
+            <li className="flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: CAPITAL_COLOR }} aria-hidden="true" />
+              Capital remboursé
+            </li>
+            <li className="flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: INTEREST_COLOR }} aria-hidden="true" />
+              Intérêts payés
+            </li>
+            <li className="flex items-center gap-1.5">
+              <span className="h-2 w-2 rounded-full bg-accent-bright" aria-hidden="true" />
+              Capital restant dû
+            </li>
+          </ul>
         )}
       </div>
 
@@ -566,11 +384,15 @@ function LoanScheduleCard({ liabilities }: { liabilities: Liability[] }) {
 
           <div className="mt-5 h-[280px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={overview.points} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+              <ComposedChart data={overview.points} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
                 <defs>
-                  <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="rgb(var(--accent-bright))" stopOpacity={0.32} />
-                    <stop offset="100%" stopColor="rgb(var(--accent-bright))" stopOpacity={0} />
+                  <linearGradient id={capitalGradientId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={CAPITAL_COLOR} stopOpacity={0.34} />
+                    <stop offset="100%" stopColor={CAPITAL_COLOR} stopOpacity={0.04} />
+                  </linearGradient>
+                  <linearGradient id={interestGradientId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor={INTEREST_COLOR} stopOpacity={0.34} />
+                    <stop offset="100%" stopColor={INTEREST_COLOR} stopOpacity={0.04} />
                   </linearGradient>
                 </defs>
                 <CartesianGrid stroke="rgba(255,255,255,0.055)" strokeDasharray="3 6" vertical={false} />
@@ -593,28 +415,52 @@ function LoanScheduleCard({ liabilities }: { liabilities: Liability[] }) {
                   domain={[0, 'auto']}
                 />
                 <Tooltip
-                  formatter={(value: number) => [formatCurrency(value), loading]}
-                  labelFormatter={(label: string) => formatMonthLabel(label)}
+                  formatter={(value: number, name: string) => [formatCurrency(value), name]}
+                  labelFormatter={(label: string) => formatMonthLong(label)}
                   contentStyle={{ background: '#14141b', border: '1px solid rgba(255,255,255,0.09)', borderRadius: 14, fontSize: 12 }}
                   labelStyle={{ color: '#9CA3AF', fontSize: 11 }}
                   cursor={{ stroke: 'rgba(255,255,255,0.16)', strokeDasharray: '4 4' }}
                 />
                 <Area
                   type="monotone"
-                  dataKey={dataKey}
+                  dataKey="principalRepaid"
+                  name="Capital remboursé"
+                  stackId="repaid"
+                  stroke={CAPITAL_COLOR}
+                  strokeWidth={1.8}
+                  fill={`url(#${capitalGradientId})`}
+                  dot={false}
+                  isAnimationActive={!reduceMotion}
+                  animationDuration={650}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="interestPaid"
+                  name="Intérêts payés"
+                  stackId="repaid"
+                  stroke={INTEREST_COLOR}
+                  strokeWidth={1.8}
+                  fill={`url(#${interestGradientId})`}
+                  dot={false}
+                  isAnimationActive={!reduceMotion}
+                  animationDuration={650}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="remaining"
+                  name="Capital restant dû"
                   stroke="rgb(var(--accent-bright))"
-                  strokeWidth={2.2}
-                  fill={`url(#${gradientId})`}
+                  strokeWidth={2.4}
                   dot={false}
                   activeDot={{ r: 4.5, fill: 'rgb(var(--accent-bright))', stroke: '#09090D', strokeWidth: 2 }}
                   isAnimationActive={!reduceMotion}
                   animationDuration={650}
                 />
-              </AreaChart>
+              </ComposedChart>
             </ResponsiveContainer>
           </div>
           <p className="mt-2 text-[11px] leading-relaxed text-muted/75">
-            « Total remboursé » cumule le capital remboursé et les intérêts depuis aujourd’hui. Le graphique s’arrête à l’extinction du dernier crédit simulé.
+            Les aires empilées séparent le capital remboursé des intérêts payés depuis aujourd’hui. La courbe est le capital restant dû. Le graphique s’arrête à l’extinction du dernier crédit simulé.
           </p>
         </>
       )}
@@ -623,42 +469,155 @@ function LoanScheduleCard({ liabilities }: { liabilities: Liability[] }) {
 }
 
 // ---------------------------------------------------------------------------
-// Page Crédits & opérations
+// Onglet Échéancier : tableau mensuel par crédit
+// ---------------------------------------------------------------------------
+
+function LoanScheduleTable({ liability, holding }: { liability: Liability; holding: Holding | null }) {
+  const [expanded, setExpanded] = useState(false);
+  const schedule = useMemo(() => buildLoanSchedule(liability), [liability]);
+
+  const rows = useMemo(() => {
+    if (!schedule) return [];
+    const list: { month: string; payment: number; principal: number; interest: number; remaining: number }[] = [];
+    for (let index = 1; index < schedule.points.length; index += 1) {
+      const previous = schedule.points[index - 1];
+      const point = schedule.points[index];
+      const principal = round2(point.principalRepaid - previous.principalRepaid);
+      const interest = round2(point.interestPaid - previous.interestPaid);
+      list.push({
+        month: point.month,
+        payment: round2(principal + interest),
+        principal,
+        interest,
+        remaining: point.remaining,
+      });
+    }
+    return list;
+  }, [schedule]);
+
+  const visibleRows = expanded ? rows : rows.slice(0, 12);
+
+  return (
+    <section className="card overflow-hidden" aria-label={`Échéancier du crédit ${liability.name}`}>
+      <div className="flex flex-col gap-3 border-b border-border/70 px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-5">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="section-title">{liability.name}</h3>
+            <Badge tone="neutral">{LIABILITY_TYPE_META[liability.type]}</Badge>
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted">
+            <span>
+              Capital restant dû : <span className="tabular font-medium text-ink">{formatCurrency(liability.balance)}</span>
+            </span>
+            {liability.monthlyPayment !== undefined && (
+              <span>
+                Mensualité : <span className="tabular font-medium text-ink">{formatCurrency(liability.monthlyPayment)}</span>
+              </span>
+            )}
+            {liability.rate !== undefined && (
+              <span>
+                Taux annuel : <span className="tabular font-medium text-ink">{formatPercent(liability.rate, { signed: false })}</span>
+              </span>
+            )}
+            <span>
+              Actif lié : <LinkedHoldingLink holding={holding} />
+            </span>
+          </div>
+        </div>
+        {schedule && (
+          <div className="flex shrink-0 flex-wrap gap-4 text-[11px] text-muted sm:justify-end">
+            <span>
+              Intérêts totaux : <span className="tabular font-medium text-ink">{formatCurrency(schedule.totalInterest)}</span>
+            </span>
+            <span>
+              Fin : <span className="tabular font-medium text-ink">{formatMonthLong(schedule.endMonth)}</span>
+            </span>
+          </div>
+        )}
+      </div>
+
+      {!schedule ? (
+        <p className="px-4 py-5 text-xs leading-relaxed text-muted sm:px-5">
+          Ce crédit ne peut pas être simulé : sa mensualité est absente ou ne couvre pas les intérêts. Renseignez une mensualité et un taux suffisants.
+        </p>
+      ) : (
+        <>
+          <div className="overflow-x-auto">
+            <table className="table-dark min-w-[620px]">
+              <thead>
+                <tr>
+                  <th>Échéance</th>
+                  <th className="!text-right">Mensualité</th>
+                  <th className="!text-right">Capital remboursé</th>
+                  <th className="!text-right">Intérêts</th>
+                  <th className="!text-right">Capital restant dû</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleRows.map((row) => (
+                  <tr key={row.month}>
+                    <td className="tabular whitespace-nowrap font-medium text-ink first-letter:uppercase">{formatMonthLong(row.month)}</td>
+                    <td className="tabular whitespace-nowrap text-right">{formatCurrency(row.payment)}</td>
+                    <td className="tabular whitespace-nowrap text-right" style={{ color: CAPITAL_COLOR }}>
+                      {formatCurrency(row.principal)}
+                    </td>
+                    <td className="tabular whitespace-nowrap text-right" style={{ color: INTEREST_COLOR }}>
+                      {formatCurrency(row.interest)}
+                    </td>
+                    <td className="tabular whitespace-nowrap text-right font-medium text-ink">{formatCurrency(row.remaining)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {rows.length > 12 && (
+            <div className="flex items-center justify-between gap-3 border-t border-border/70 px-4 py-3 sm:px-5">
+              <p className="text-[11px] text-muted">
+                {expanded ? `${rows.length} mensualités affichées.` : `${visibleRows.length} premières mensualités sur ${rows.length}.`}
+              </p>
+              <button
+                type="button"
+                className="btn-secondary !px-3 !py-1.5 !text-xs"
+                onClick={() => setExpanded((value) => !value)}
+                aria-expanded={expanded}
+              >
+                {expanded ? 'Réduire' : `Afficher tout l’échéancier (${rows.length})`}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Page Crédits & échéancier
 // ---------------------------------------------------------------------------
 
 export default function Finances({ embedded = false }: { embedded?: boolean } = {}) {
-  const { finance, setFinance, addTransaction, removeTransaction, toast } = useApp();
+  const { finance, setFinance, toast } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const [tab, setTab] = useState<TabId>('liabilities');
 
   const [liabilityModalOpen, setLiabilityModalOpen] = useState(false);
   const [editingLiability, setEditingLiability] = useState<Liability | null>(null);
-  const [transactionModalOpen, setTransactionModalOpen] = useState(false);
-  const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
-
-  const [deleteLiability, setDeleteLiability] = useState<Liability | null>(null);
-  const [deleteTransaction, setDeleteTransaction] = useState<Transaction | null>(null);
-
-  const [journalSearch, setJournalSearch] = useState('');
-  const [journalType, setJournalType] = useState<'all' | TransactionType>('all');
 
   const summary = useMemo(() => netWorthSummary(finance), [finance]);
   const monthlyCharges = useMemo(() => finance.liabilities.reduce((sum, item) => sum + (item.monthlyPayment ?? 0), 0), [finance.liabilities]);
-  const holdingsById = useMemo(() => new Map(finance.holdings.map((holding) => [holding.id, holding])), [finance.holdings]);
+  const linkedByLiability = useMemo(() => {
+    const map = new Map<string, Holding | null>();
+    for (const liability of finance.liabilities) map.set(liability.id, linkedHolding(liability, finance.holdings));
+    return map;
+  }, [finance.liabilities, finance.holdings]);
 
-  // Ouverture automatique d'un formulaire depuis un lien (?nouveau=credit|operation).
+  // Ouverture automatique d'un formulaire depuis un lien (?nouveau=credit).
   useEffect(() => {
     const nouveau = searchParams.get('nouveau');
-    if (!nouveau) return;
-    if (nouveau === 'credit') {
-      setTab('liabilities');
-      setEditingLiability(null);
-      setLiabilityModalOpen(true);
-    } else if (nouveau === 'operation') {
-      setTab('journal');
-      setEditingTransaction(null);
-      setTransactionModalOpen(true);
-    }
+    if (nouveau !== 'credit') return;
+    setTab('liabilities');
+    setEditingLiability(null);
+    setLiabilityModalOpen(true);
     const next = new URLSearchParams(searchParams);
     next.delete('nouveau');
     setSearchParams(next, { replace: true });
@@ -678,50 +637,9 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
     toast(isEdit ? 'Crédit modifié.' : 'Crédit ajouté.', 'success');
   };
 
-  const confirmDeleteLiability = () => {
-    if (!deleteLiability) return;
-    setFinance((previous) => ({ ...previous, liabilities: previous.liabilities.filter((item) => item.id !== deleteLiability.id) }));
-    setDeleteLiability(null);
-    toast('Crédit supprimé.', 'success');
-  };
-
-  const saveTransaction = (input: Omit<Transaction, 'id'>, editingId?: string) => {
-    if (editingId) {
-      setFinance((previous) => ({
-        ...previous,
-        transactions: previous.transactions.map((transaction) => (transaction.id === editingId ? { ...input, id: editingId } : transaction)),
-      }));
-      toast('Opération modifiée.', 'success');
-    } else {
-      addTransaction(input);
-      toast('Opération ajoutée au journal.', 'success');
-    }
-    setTransactionModalOpen(false);
-    setEditingTransaction(null);
-  };
-
-  const confirmDeleteTransaction = () => {
-    if (!deleteTransaction) return;
-    const wasSplit = deleteTransaction.type === 'split';
-    removeTransaction(deleteTransaction.id);
-    setDeleteTransaction(null);
-    toast(wasSplit ? 'Split annulé : la quantité et le prix moyen de l’actif ont été rétablis.' : 'Opération supprimée du journal.', 'success');
-  };
-
-  const filteredTransactions = useMemo(() => {
-    const query = journalSearch.trim().toLowerCase();
-    return [...finance.transactions]
-      .filter((transaction) => journalType === 'all' || transaction.type === journalType)
-      .filter((transaction) => {
-        if (!query) return true;
-        return `${transaction.label} ${transaction.note ?? ''}`.toLowerCase().includes(query);
-      })
-      .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
-  }, [finance.transactions, journalSearch, journalType]);
-
   const tabs: { id: TabId; label: string; count: number; icon: typeof CreditCard }[] = [
     { id: 'liabilities', label: 'Crédits', count: finance.liabilities.length, icon: CreditCard },
-    { id: 'journal', label: 'Journal', count: finance.transactions.length, icon: BookOpen },
+    { id: 'schedule', label: 'Échéancier', count: finance.liabilities.length, icon: CalendarClock },
   ];
 
   return (
@@ -730,8 +648,8 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
         <PageHeader
           eyebrow="Patrimoine au quotidien"
           icon={CreditCard}
-          title="Crédits & opérations"
-          subtitle="Crédits, dettes et journal des opérations, en lecture seule. Les montants proviennent de la synchronisation Finary."
+          title="Crédits & échéancier"
+          subtitle="Crédits, dettes et échéancier prévisionnel, en lecture seule. Les montants proviennent de la synchronisation Finary."
         />
       )}
 
@@ -749,7 +667,7 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
             <p className="section-kicker">Placements</p>
           </div>
           <p className="tabular mt-2.5 text-2xl font-semibold tracking-tight text-ink">{formatCurrency(summary.portfolioValue)}</p>
-          <p className="mt-1 text-xs text-muted">Actifs saisis dans l’onglet Investissements, valorisés à vos cours.</p>
+          <p className="mt-1 text-xs text-muted">Actifs valorisés à vos cours, en lecture seule.</p>
         </div>
         <div className="card p-4 sm:p-5">
           <div className="flex items-center gap-2 text-muted">
@@ -764,7 +682,7 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
       </section>
 
       {/* Onglets */}
-      <div className="no-scrollbar -mx-1 flex gap-2 overflow-x-auto px-1" role="group" aria-label="Sections des crédits et opérations">
+      <div className="no-scrollbar -mx-1 flex gap-2 overflow-x-auto px-1" role="group" aria-label="Sections des crédits">
         {tabs.map((item) => {
           const Icon = item.icon;
           return (
@@ -785,7 +703,8 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
 
       {/* Crédits */}
       {tab === 'liabilities' && (
-        <section className="card overflow-hidden">
+        <div className="space-y-5">
+          <section className="card overflow-hidden">
           <div className="flex flex-col gap-3 border-b border-border/70 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <div>
               <h2 className="section-title">Crédits et dettes</h2>
@@ -800,11 +719,12 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
             />
           ) : (
             <div className="overflow-x-auto">
-              <table className="table-dark min-w-[600px]">
+              <table className="table-dark min-w-[680px]">
                 <thead>
                   <tr>
                     <th>Dette</th>
                     <th>Type</th>
+                    <th>Actif lié</th>
                     <th className="!text-right">Capital restant dû</th>
                     <th className="!text-right">Mensualité</th>
                     <th className="!text-right">Taux annuel</th>
@@ -817,6 +737,9 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
                       <td>
                         <Badge tone="neutral">{LIABILITY_TYPE_META[liability.type]}</Badge>
                       </td>
+                      <td className="max-w-[200px] truncate">
+                        <LinkedHoldingLink holding={linkedByLiability.get(liability.id) ?? null} />
+                      </td>
                       <td className="tabular text-right font-medium">{formatCurrency(liability.balance)}</td>
                       <td className="tabular text-right text-muted">{liability.monthlyPayment !== undefined ? formatCurrency(liability.monthlyPayment) : '—'}</td>
                       <td className="tabular text-right text-muted">{liability.rate !== undefined ? formatPercent(liability.rate, { signed: false }) : '—'}</td>
@@ -826,98 +749,29 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
               </table>
             </div>
           )}
+          </section>
           <LoanScheduleCard liabilities={finance.liabilities} />
-        </section>
+        </div>
       )}
 
-      {/* Journal */}
-      {tab === 'journal' && (
-        <section className="card overflow-hidden">
-          <div className="border-b border-border/70 px-4 py-4 sm:px-5">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-              <div className="max-w-2xl">
-                <h2 className="section-title">Journal des opérations</h2>
-                <p className="mt-1 text-xs leading-relaxed text-muted">
-                  Historique des achats, ventes, versements, retraits, dividendes et frais, en lecture seule. Les versements et retraits servent au calcul de la performance pondérée.
-                </p>
-              </div>
+      {/* Échéancier */}
+      {tab === 'schedule' && (
+        <div className="space-y-5">
+          {finance.liabilities.length === 0 ? (
+            <div className="card">
+              <EmptyState
+                icon={CalendarClock}
+                title="Aucun échéancier"
+                description="L’échéancier se calcule à partir des crédits synchronisés depuis Finary."
+              />
             </div>
-            <div className="mt-4 flex flex-col gap-2.5 sm:flex-row">
-              <div className="relative flex-1">
-                <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" aria-hidden="true" />
-                <label htmlFor="journal-search" className="sr-only">
-                  Rechercher dans le journal
-                </label>
-                <input id="journal-search" className="input !pl-9" placeholder="Rechercher un libellé, une note…" value={journalSearch} onChange={(event) => setJournalSearch(event.target.value)} />
-              </div>
-              <div>
-                <label htmlFor="journal-type" className="sr-only">
-                  Filtrer par type d’opération
-                </label>
-                <select id="journal-type" className="input sm:w-52" value={journalType} onChange={(event) => setJournalType(event.target.value as 'all' | TransactionType)}>
-                  <option value="all">Tous les types</option>
-                  {(Object.keys(TRANSACTION_TYPE_META) as TransactionType[]).map((item) => (
-                    <option key={item} value={item}>
-                      {TRANSACTION_TYPE_META[item].label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </div>
-
-          {finance.transactions.length === 0 ? (
-            <EmptyState
-              icon={BookOpen}
-              title="Journal vide"
-              description="Les versements, achats, dividendes et frais synchronisés depuis Finary apparaîtront ici."
-            />
-          ) : filteredTransactions.length === 0 ? (
-            <EmptyState icon={Search} title="Aucune opération ne correspond" description="Modifiez votre recherche ou le filtre de type." compact />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="table-dark min-w-[640px]">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Opération</th>
-                    <th>Type</th>
-                    <th>Actif lié</th>
-                    <th className="!text-right">Montant</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredTransactions.map((transaction) => {
-                    const meta = TRANSACTION_TYPE_META[transaction.type];
-                    const holding = transaction.holdingId ? holdingsById.get(transaction.holdingId) : undefined;
-                    const link = holding ? `${holding.name}${holding.symbol ? ` (${holding.symbol})` : ''}` : '';
-                    const tone = meta.tone === 'accent' ? 'accent' : meta.tone === 'positive' ? 'positive' : meta.tone === 'negative' ? 'negative' : 'neutral';
-                    return (
-                      <tr key={transaction.id}>
-                        <td className="tabular whitespace-nowrap text-muted">{formatDate(transaction.date, 'medium')}</td>
-                        <td>
-                          <p className="font-medium text-ink">{transaction.label}</p>
-                          {transaction.note && <p className="mt-0.5 max-w-xs truncate text-[11px] text-muted">{transaction.note}</p>}
-                        </td>
-                        <td>
-                          <Badge tone={tone}>{transaction.type === 'split' && transaction.quantity ? `Split ×${transaction.quantity}` : meta.label}</Badge>
-                        </td>
-                        <td className="max-w-[220px] truncate text-muted" title={link}>
-                          {link || '—'}
-                        </td>
-                        <td className="tabular whitespace-nowrap text-right font-medium">
-                          {transaction.type === 'split' ? <span className="font-normal text-muted">—</span> : formatCurrency(transaction.amount)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            finance.liabilities.map((liability) => (
+              <LoanScheduleTable key={liability.id} liability={liability} holding={linkedByLiability.get(liability.id) ?? null} />
+            ))
           )}
-        </section>
+        </div>
       )}
-
     </div>
   );
 }
