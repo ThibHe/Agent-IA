@@ -703,7 +703,7 @@ export default function Settings() {
                   </button>
                   <label
                     className={clsx(
-                      'flex cursor-pointer items-center gap-3 rounded-xl border p-3 text-left transition-all focus-within:ring-2 focus-within:ring-accent/50',
+                      'relative flex cursor-pointer items-center gap-3 overflow-hidden rounded-xl border p-3 text-left transition-all focus-within:ring-2 focus-within:ring-accent/50',
                       settings.accent === 'custom' ? 'border-accent/60 bg-accent/[0.08] shadow-glow-sm' : 'border-border bg-white/[0.02] hover:border-accent/35',
                     )}
                   >
@@ -711,10 +711,23 @@ export default function Settings() {
                       type="color"
                       value={settings.customAccent}
                       onChange={(event) => updateSettings({ accent: 'custom', customAccent: event.target.value })}
-                      className="h-9 w-9 shrink-0 cursor-pointer rounded-full border border-white/10 bg-transparent p-0"
+                      onClick={() => {
+                        // Un simple clic sur la carte applique la couleur déjà enregistrée.
+                        if (settings.accent !== 'custom') updateSettings({ accent: 'custom' });
+                      }}
+                      className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
                       aria-label="Choisir une couleur personnalisée"
                     />
-                    <span className="min-w-0">
+                    <span
+                      className="pointer-events-none inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10"
+                      style={{ backgroundColor: settings.customAccent }}
+                      aria-hidden="true"
+                    >
+                      {settings.accent === 'custom' && (
+                        <Check size={15} className="text-white [filter:drop-shadow(0_1px_1px_rgba(0,0,0,0.55))]" />
+                      )}
+                    </span>
+                    <span className="pointer-events-none min-w-0">
                       <span className="block truncate text-[13px] font-medium text-ink">Couleur personnalisée</span>
                       <span className="mt-0.5 block font-mono text-[10px] text-muted">
                         {settings.accent === 'custom' ? settings.customAccent.toUpperCase() : 'Choisir une couleur…'}
