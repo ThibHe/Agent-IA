@@ -13,7 +13,6 @@ const Agenda = lazy(() => import('./pages/Agenda'));
 const Emails = lazy(() => import('./pages/Emails'));
 const News = lazy(() => import('./pages/News'));
 const Automations = lazy(() => import('./pages/Automations'));
-const Documents = lazy(() => import('./pages/Documents'));
 const Settings = lazy(() => import('./pages/Settings'));
 const Cars = lazy(() => import('./pages/Cars'));
 
@@ -41,7 +40,6 @@ export default function App() {
             <Route path="emails" element={<Emails />} />
             <Route path="actualites" element={<News />} />
             <Route path="automatisations" element={<Automations />} />
-            <Route path="documents" element={<Documents />} />
             <Route path="voitures" element={<Cars />} />
             <Route path="parametres" element={<Settings />} />
             <Route path="*" element={<NotFound />} />

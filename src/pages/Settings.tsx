@@ -1227,7 +1227,7 @@ export default function Settings() {
             id="stockage"
             icon={HardDrive}
             title="Stockage local"
-            description={`Aperçu de ce que ${settings.assistantName} conserve dans ce navigateur. Les documents sont stockés séparément dans IndexedDB (page Documents).`}
+            description={`Aperçu de ce que ${settings.assistantName} conserve dans ce navigateur.`}
           >
             <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               <div className="card-flat p-3.5">
@@ -1273,7 +1273,7 @@ export default function Settings() {
               </div>
             </dl>
             <p className="mt-4 text-[11px] leading-relaxed text-muted/75">
-              Les documents importés (page Documents) sont stockés dans IndexedDB et ne figurent pas dans cette estimation. Leur taille est limitée par le quota global du navigateur.
+              Les anciens fichiers importés, s’il en reste dans IndexedDB, ne figurent pas dans cette estimation.
             </p>
           </SettingsSection>
 

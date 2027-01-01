@@ -1,6 +1,6 @@
 # JARVIS — Centre de contrôle personnel
 
-Application Web personnelle, entièrement en français et sans dépendance payante : assistant IA, tableau de bord financier et patrimonial, agenda, actualités RSS, automatisations n8n et documents. Le tout dans une interface sombre « Dark Red Futuristic » (React, TypeScript, Vite, Tailwind CSS, Lucide, Recharts).
+Application Web personnelle, entièrement en français et sans dépendance payante : assistant IA, tableau de bord financier et patrimonial, agenda, actualités RSS, automatisations n8n et recherche de voitures. Le tout dans une interface sombre « Dark Red Futuristic » (React, TypeScript, Vite, Tailwind CSS, Lucide, Recharts).
 
 > **Principe de base : aucun chiffre, message ou statut n'est inventé.** Tant qu'un service n'est pas réellement connecté (IA, Finary, emails, n8n), l'interface l'indique clairement. Un jeu de démonstration est disponible **uniquement par clic**, avec un bandeau permanent et un bouton pour l'effacer.
 
@@ -45,15 +45,14 @@ Avec npm : `npm install`, puis `npm run dev`, `npm run build`, etc.
 | **Emails** | Module présenté comme **non connecté** : aucun message fictif. La connexion nécessite un backend OAuth (voir plus bas). |
 | **Actualités** | Flux RSS/Atom réellement interrogés depuis le navigateur, sources et catégories personnalisables, recherche, favoris, cache local des articles. |
 | **Automatisations** | Workflows n8n déclenchés par webhook (`POST` réel), statuts, historique, exécution manuelle, activation/désactivation. |
-| **Documents** | Import local (IndexedDB), prévisualisation (PDF, images, texte), classement, tags, notes, recherche. |
 | **Paramètres** | Nom et signature de l'assistant (utilisé partout, aucun texte figé), thème Cramoisi par défaut + couleur secondaire (Rubis)/densité, **sécurité & mode présentation** (lecture seule, code de sortie haché localement), connexion IA, Finary, n8n, proxy RSS, notifications, sauvegarde/import/export JSON, réinitialisation. Le sommaire latéral suit la section visible pendant le défilement. |
 
 ## Stockage local et confidentialité
 
 - **Aucune donnée ne quitte votre appareil** sans votre action. Rien n'est envoyé à un serveur JARVIS : il n'y a pas de backend JARVIS.
-- Préférences, finances, agenda, chat, actualités et automatisations sont stockés dans `localStorage` (clés `jarvis.*`). Les fichiers importés sont stockés dans **IndexedDB** (`jarvis-documents`).
-- **Limites** : `localStorage` tourne autour de 5 Mo selon le navigateur ; les documents sont limités par le quota du navigateur (50 Mo par fichier côté application, quota réel affiché). Les données disparaissent si vous videz les données du site, changez de navigateur ou d'appareil. Il n'y a **pas de synchronisation entre appareils** tant qu'un backend n'est pas branché.
-- **Export / import** : Paramètres → Sauvegarde. L'export JSON contient toutes les données locales (y compris les URL de webhooks, qui peuvent contenir des jetons secrets) et **pas** les fichiers binaires des documents. Ne partagez pas une sauvegarde publiquement.
+- Préférences, finances, agenda, chat, actualités, automatisations et critères de recherche de voitures sont stockés dans `localStorage` (clés `jarvis.*`).
+- **Limites** : `localStorage` tourne autour de 5 Mo selon le navigateur. Les données disparaissent si vous videz les données du site, changez de navigateur ou d'appareil. Il n'y a **pas de synchronisation entre appareils** tant qu'un backend n'est pas branché.
+- **Export / import** : Paramètres → Sauvegarde. L'export JSON contient toutes les données locales (y compris les URL de webhooks, qui peuvent contenir des jetons secrets). Ne partagez pas une sauvegarde publiquement.
 - **Suppression** : Paramètres → réinitialisation totale (données locales et IndexedDB). Le bandeau de démonstration permet aussi d'effacer les seules données de démo.
 - **Sécurité** : aucune clé API, aucun mot de passe et aucun secret ne doit être placé dans le code ou dans le dépôt. Les clés éventuelles d'un backend IA ou Finary restent côté serveur.
 
@@ -194,7 +193,7 @@ src/
   hooks/             useNow, useReducedMotion
   lib/               finance, storage, ai, finary, rss, db (IndexedDB), demo, format
   pages/             Dashboard, Assistant, Wealth (onglet Patrimoine : Patrimoine, crédits et
-                     opérations, Investments), Finary, Agenda, Emails, News, Automations, Documents,
+                     opérations, Investments), Finary, Agenda, Emails, News, Automations,
                      Settings, NotFound
   types.ts           modèles, constantes et réglages par défaut
 backend/             backend local Finary (OAuth + client MCP officiel, jetons hors Git)
@@ -212,5 +211,4 @@ Le nom de l'assistant est centralisé dans `settings.assistantName` (Paramètres
 - **Rappels** : notifications navigateur uniquement lorsque l'onglet JARVIS est ouvert et que les notifications sont autorisées.
 - **Cours de marché** : aucune récupération automatique de cours ; les valorisations proviennent de vos saisies ou d'une synchronisation Finary.
 - **Finary** : aucune donnée n'est récupérée tant que le backend sécurisé n'est pas déployé ; le contrat ci-dessus doit être implémenté côté serveur avec le connecteur MCP officiel.
-- **Documents** : prévisualisation locale selon le type de fichier ; l'analyse IA des documents n'est pas encore branchée. Les fichiers ne sont pas inclus dans l'export JSON.
 - **Sécurité** : les données locales ne sont pas chiffrées ; utilisez un appareil de confiance et verrouillé. Le mode présentation bloque toutes les écritures depuis l'interface et redemande le code de sortie, mais il reste une protection locale : une personne qui maîtrise les outils du navigateur peut contourner le stockage local. Une vraie protection par utilisateur demande une authentification côté serveur.
