@@ -62,9 +62,9 @@ let withoutGemini: RunningServer;
 
 beforeAll(async () => {
   [secure, withoutToken, withoutGemini] = await Promise.all([
-    startServer(18801, { JARVIS_TOKEN: TOKEN, GEMINI_API_KEY: FAKE_GEMINI_KEY }),
+    startServer(18801, { AGENT_IA_TOKEN: TOKEN, GEMINI_API_KEY: FAKE_GEMINI_KEY }),
     startServer(18802, { GEMINI_API_KEY: FAKE_GEMINI_KEY }),
-    startServer(18803, { JARVIS_TOKEN: TOKEN }),
+    startServer(18803, { AGENT_IA_TOKEN: TOKEN }),
   ]);
 });
 
@@ -94,6 +94,16 @@ const sensitiveRoutes: { method: string; path: string }[] = [
 ];
 
 describe('Routes publiques et protégées', () => {
+  test('AGENT-IA_TOKEN (tiret) et JARVIS_TOKEN restent acceptés en repli', async () => {
+    const hyphenServer = await startServer(18804, { 'AGENT-IA_TOKEN': TOKEN, GEMINI_API_KEY: FAKE_GEMINI_KEY });
+    try {
+      expect((await fetch(`${hyphenServer.url}/api/ai/models`)).status).toBe(401);
+      expect((await fetch(`${hyphenServer.url}/api/ai/models`, { headers: bearer() })).status).toBe(200);
+    } finally {
+      hyphenServer.stop();
+    }
+  });
+
   test('/health est public et ne contient aucune donnée sensible', async () => {
     const response = await fetch(`${secure.url}/health`);
     expect(response.status).toBe(200);
@@ -125,7 +135,7 @@ describe('Routes publiques et protégées', () => {
     });
   }
 
-  test('un backend sans JARVIS_TOKEN refuse les routes /api (503) mais /health reste 200', async () => {
+  test('un backend sans AGENT_IA_TOKEN refuse les routes /api (503) mais /health reste 200', async () => {
     expect((await fetch(`${withoutToken.url}/health`)).status).toBe(200);
     expect((await fetch(`${withoutToken.url}/api/finary/status`)).status).toBe(503);
     expect((await fetch(`${withoutToken.url}/api/ai/models`)).status).toBe(503);

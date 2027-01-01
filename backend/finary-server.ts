@@ -25,7 +25,15 @@ const PUBLIC_URL = (process.env.FINARY_BACKEND_URL ?? `http://localhost:${PORT}`
 const REDIRECT_URI = `${PUBLIC_URL}/api/finary/callback`;
 
 // Jeton partagé pour un utilisateur unique. Sans lui, aucune route sensible ne répond.
-const AUTH_TOKEN = (process.env.JARVIS_TOKEN ?? '').trim();
+// Nom officiel : AGENT_IA_TOKEN. Les variantes AGENT-IA_TOKEN (nom Cloud Run avec tiret,
+// illisible par la plupart des shells) et JARVIS_TOKEN (ancien nom) restent acceptées.
+// process.env["AGENT-IA_TOKEN"] est valide avec Bun, même si un shell POSIX ne peut pas exporter ce nom.
+const AUTH_TOKEN = (
+  process.env.AGENT_IA_TOKEN ??
+  process.env['AGENT-IA_TOKEN'] ??
+  process.env.JARVIS_TOKEN ??
+  ''
+).trim();
 // Clé Gemini : uniquement côté serveur, jamais renvoyée ni journalisée.
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY ?? '').trim();
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -1088,7 +1096,7 @@ const server = Bun.serve({
     try {
       // Le retour OAuth Finary vient du navigateur sans en-tête Authorization (redirection) :
       // il est protégé par le paramètre state à usage unique. Toutes les autres routes
-      // /api exigent le jeton JARVIS_TOKEN (CORS n’est jamais utilisé comme authentification).
+      // /api exigent le jeton AGENT_IA_TOKEN (CORS n’est jamais utilisé comme authentification).
       // Seul le retour OAuth (/api/finary/callback) est public : Finary y redirige le navigateur
       // sans en-tête Authorization. Cet appel ne renvoie aucune donnée et n’aboutit que si le
       // paramètre state à usage unique correspond à une autorisation réellement lancée.
@@ -1099,7 +1107,7 @@ const server = Bun.serve({
       const isOAuthAuthorize = url.pathname === '/api/finary/authorize' && request.method === 'GET';
       if (url.pathname.startsWith('/api/') && !isOAuthCallback && !isOAuthAuthorize) {
         if (!AUTH_TOKEN) {
-          return withCors(json({ error: 'Authentification non configurée sur le backend (JARVIS_TOKEN manquant).' }, 503));
+          return withCors(json({ error: 'Authentification non configurée sur le backend (AGENT_IA_TOKEN manquant).' }, 503));
         }
         if (!isAuthorized(request)) {
           return withCors(json({ error: 'Jeton d’accès manquant ou invalide.' }, 401));
@@ -1225,6 +1233,6 @@ const server = Bun.serve({
 console.log(`Backend JARVIS prêt sur ${PUBLIC_URL} (écoute ${HOSTNAME}:${PORT})`);
 console.log(`Santé : ${PUBLIC_URL}/health`);
 console.log(`Autorisation Finary : ${PUBLIC_URL}/api/finary/authorize`);
-console.log(AUTH_TOKEN ? 'Authentification par jeton activée.' : 'ATTENTION : JARVIS_TOKEN absent, routes /api refusées (503).');
+console.log(AUTH_TOKEN ? 'Authentification par jeton activée.' : 'ATTENTION : AGENT_IA_TOKEN absent, routes /api refusées (503).');
 console.log(GEMINI_API_KEY ? 'Façade Gemini activée.' : 'GEMINI_API_KEY absent : routes /api/ai indisponibles (503).');
 console.log(`Données Finary : ${DATA_FILE} (hors Git).`);

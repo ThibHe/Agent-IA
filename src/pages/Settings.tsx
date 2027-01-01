@@ -900,7 +900,7 @@ export default function Settings() {
                     className="input font-mono !text-[12px]"
                     value={backendTokenDraft}
                     onChange={(event) => setBackendTokenDraft(event.target.value)}
-                    placeholder="Jeton défini dans JARVIS_TOKEN sur le backend"
+                    placeholder="Jeton défini dans AGENT_IA_TOKEN sur le backend"
                     spellCheck={false}
                     autoComplete="off"
                   />

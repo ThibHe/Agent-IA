@@ -25,7 +25,7 @@ gcloud services enable secretmanager.googleapis.com --project <PROJET>
 
 ```bash
 # Jeton d'accès aléatoire (32 octets) — à recopier ensuite dans Paramètres > Connexion IA
-openssl rand -hex 32 | tr -d '\n' | gcloud secrets create jarvis-token --data-file=- --project <PROJET>
+openssl rand -hex 32 | tr -d '\n' | gcloud secrets create Agent-IA-access-token --data-file=- --project <PROJET>
 
 # Clé Gemini créée sur https://aistudio.google.com/apikey
 printf '%s' '<CLE_GEMINI>' | gcloud secrets create gemini-api-key --data-file=- --project <PROJET>
@@ -39,7 +39,7 @@ Pour ne pas laisser la clé dans l'historique, préfère une saisie interactive 
 ```bash
 PROJECT_NUMBER=$(gcloud projects describe <PROJET> --format='value(projectNumber)')
 SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
-for SECRET in jarvis-token gemini-api-key; do
+for SECRET in Agent-IA-access-token gemini-api-key; do
   gcloud secrets add-iam-policy-binding "$SECRET" \
     --member="serviceAccount:${SA}" \
     --role="roles/secretmanager.secretAccessor" \
@@ -58,12 +58,13 @@ gcloud run deploy jarvis-backend \
   --region europe-west1 \
   --allow-unauthenticated \
   --min-instances 0 --max-instances 1 \
-  --set-secrets JARVIS_TOKEN=jarvis-token:latest,GEMINI_API_KEY=gemini-api-key:latest \
+  --set-secrets AGENT_IA_TOKEN=Agent-IA-access-token:latest,GEMINI_API_KEY=gemini-api-key:latest \
   --set-env-vars FINARY_BACKEND_URL=https://<URL-DU-SERVICE>
 ```
 
-- `--allow-unauthenticated` est nécessaire : le navigateur sur GitHub Pages appelle le backend sans compte Google. L'accès aux données reste protégé par le jeton `JARVIS_TOKEN`.
-- Si des variables d'environnement contenant des secrets avaient déjà été posées sur le service, retire-les : `--remove-env-vars JARVIS_TOKEN,GEMINI_API_KEY` (remplacées par `--set-secrets`).
+- `--allow-unauthenticated` est nécessaire : le navigateur sur GitHub Pages appelle le backend sans compte Google. L'accès aux données reste protégé par le jeton `AGENT_IA_TOKEN` (le secret Secret Manager s'appelle `Agent-IA-access-token`).
+- Le nom de variable Cloud Run ne peut pas contenir de tiret (`AGENT-IA_TOKEN`) sans casser les shells POSIX : on monte donc le secret `Agent-IA-access-token` dans la variable `AGENT_IA_TOKEN`. Le backend accepte aussi `AGENT-IA_TOKEN` et l'ancien nom `JARVIS_TOKEN` en repli.
+- Si des variables d'environnement contenant des secrets avaient déjà été posées sur le service, retire-les : `--remove-env-vars JARVIS_TOKEN,JARVIS-TOKEN,GEMINI_API_KEY` (remplacées par `--set-secrets`).
 - Récupère l'URL : `gcloud run services describe jarvis-backend --region europe-west1 --format='value(status.url)'`.
 - Relance le déploiement avec `FINARY_BACKEND_URL=https://<URL-DU-SERVICE>` pour que le retour OAuth Finary soit correct.
 
@@ -87,8 +88,8 @@ Puis dans l'application (GitHub Pages) :
 ## 6. Changer un secret plus tard
 
 ```bash
-printf '%s' '<NOUVELLE_VALEUR>' | gcloud secrets versions add jarvis-token --data-file=- --project <PROJET>
-gcloud run services update jarvis-backend --region europe-west1 --update-secrets JARVIS_TOKEN=jarvis-token:latest
+printf '%s' '<NOUVELLE_VALEUR>' | gcloud secrets versions add Agent-IA-access-token --data-file=- --project <PROJET>
+gcloud run services update jarvis-backend --region europe-west1 --update-secrets AGENT_IA_TOKEN=Agent-IA-access-token:latest
 ```
 
 Les versions actives sont limitées : détruis les anciennes versions inutilisées (`gcloud secrets versions destroy`) pour rester dans les 6 versions gratuites.
