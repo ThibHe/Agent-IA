@@ -6,7 +6,6 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
-  Clock,
   ListTodo,
   MapPin,
   Pencil,
@@ -232,18 +231,15 @@ function EventModal({
 function TaskModal({
   open,
   task,
-  defaultDate,
   onClose,
   onSave,
 }: {
   open: boolean;
   task: TaskItem | null;
-  defaultDate: string;
   onClose: () => void;
   onSave: (task: TaskItem) => void;
 }) {
   const [title, setTitle] = useState('');
-  const [dueDate, setDueDate] = useState('');
   const [priority, setPriority] = useState<TaskPriority>('medium');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
@@ -251,11 +247,10 @@ function TaskModal({
   useEffect(() => {
     if (!open) return;
     setTitle(task?.title ?? '');
-    setDueDate(task?.dueDate ?? (task ? '' : defaultDate));
     setPriority(task?.priority ?? 'medium');
     setNotes(task?.notes ?? '');
     setError('');
-  }, [open, task, defaultDate]);
+  }, [open, task]);
 
   const handleSubmit = (submitEvent: FormEvent) => {
     submitEvent.preventDefault();
@@ -263,14 +258,9 @@ function TaskModal({
       setError('Le titre de la tâche est obligatoire.');
       return;
     }
-    if (dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
-      setError('L’échéance doit être une date valide.');
-      return;
-    }
     onSave({
       id: task?.id ?? uid('task'),
       title: title.trim(),
-      dueDate: dueDate || undefined,
       priority,
       done: task?.done ?? false,
       notes: notes.trim() || undefined,
@@ -282,7 +272,7 @@ function TaskModal({
       open={open}
       onClose={onClose}
       title={task ? 'Modifier la tâche' : 'Nouvelle tâche'}
-      description="Les tâches alimentent le widget « Tâches prioritaires » du tableau de bord."
+      description="Liste de tâches à cocher. Les tâches terminées restent visibles et peuvent être rouvertes."
       size="md"
       footer={
         <>
@@ -313,12 +303,6 @@ function TaskModal({
               </option>
             ))}
           </select>
-        </div>
-        <div>
-          <label htmlFor="task-due" className="label">
-            Échéance — facultative
-          </label>
-          <input id="task-due" type="date" className="input" value={dueDate} onChange={(changeEvent) => setDueDate(changeEvent.target.value)} />
         </div>
         <div className="sm:col-span-2">
           <label htmlFor="task-notes" className="label">
@@ -451,7 +435,6 @@ export default function Agenda() {
   const [eventDefaultDate, setEventDefaultDate] = useState(today);
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskItem | null>(null);
-  const [taskDefaultDate, setTaskDefaultDate] = useState(today);
   const [deleteEvent, setDeleteEvent] = useState<AgendaEvent | null>(null);
   const [deleteTask, setDeleteTask] = useState<TaskItem | null>(null);
 
@@ -470,21 +453,11 @@ export default function Agenda() {
     return map;
   }, [events]);
 
-  const tasksByDate = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const task of tasks) {
-      if (!task.done && task.dueDate) map.set(task.dueDate, (map.get(task.dueDate) ?? 0) + 1);
-    }
-    return map;
-  }, [tasks]);
-
   const sortedTasks = useMemo(() => {
     const priorityOrder: Record<TaskPriority, number> = { high: 0, medium: 1, low: 2 };
     return [...tasks].sort((a, b) => {
       if (a.done !== b.done) return a.done ? 1 : -1;
-      const byPriority = priorityOrder[a.priority] - priorityOrder[b.priority];
-      if (byPriority !== 0) return byPriority;
-      return (a.dueDate ?? '9999-99-99').localeCompare(b.dueDate ?? '9999-99-99');
+      return priorityOrder[a.priority] - priorityOrder[b.priority];
     });
   }, [tasks]);
 
@@ -546,15 +519,13 @@ export default function Agenda() {
     toast('Rendez-vous supprimé.', 'success');
   };
 
-  const openNewTask = (dateISO?: string) => {
+  const openNewTask = () => {
     setEditingTask(null);
-    setTaskDefaultDate(dateISO ?? selectedISO);
     setTaskModalOpen(true);
   };
 
   const openEditTask = (task: TaskItem) => {
     setEditingTask(task);
-    setTaskDefaultDate(task.dueDate ?? selectedISO);
     setTaskModalOpen(true);
   };
 
@@ -722,7 +693,6 @@ export default function Agenda() {
                     const isCurrentMonth = day.getMonth() === selectedDate.getMonth();
                     const isToday = dateISO === today;
                     const isSelected = dateISO === selectedISO;
-                    const dueTasks = tasksByDate.get(dateISO) ?? 0;
                     return (
                       <button
                         key={dateISO}
@@ -747,12 +717,6 @@ export default function Agenda() {
                           >
                             {day.getDate()}
                           </span>
-                          {dueTasks > 0 && (
-                            <span className="inline-flex items-center gap-0.5 text-[9px] font-medium text-positive sm:text-[10px]" title={`${dueTasks} tâche(s) à échéance`}>
-                              <ListTodo size={10} aria-hidden="true" />
-                              {dueTasks}
-                            </span>
-                          )}
                         </span>
 
                         {/* Mobile : pastilles */}
@@ -886,7 +850,7 @@ export default function Agenda() {
                 compact
                 icon={ListTodo}
                 title="Aucune tâche"
-                description="Ajoutez une tâche avec une priorité et une échéance pour la suivre sur le tableau de bord."
+                description="Ajoutez une tâche pour la cocher quand elle est terminée. Aucune échéance n’est demandée."
                 action={
                   <button type="button" className="btn-secondary !px-3 !py-1.5 !text-xs" onClick={() => openNewTask()}>
                     <Plus size={14} aria-hidden="true" />
@@ -898,7 +862,6 @@ export default function Agenda() {
             ) : (
               <ul className="max-h-[540px] divide-y divide-border/50 overflow-y-auto">
                 {sortedTasks.map((task) => {
-                  const overdue = !task.done && task.dueDate && task.dueDate < today;
                   return (
                     <li key={task.id} className="flex items-start gap-2.5 px-4 py-3">
                       <button
@@ -923,13 +886,6 @@ export default function Agenda() {
                           <Badge tone={task.priority === 'high' ? 'negative' : task.priority === 'medium' ? 'warning' : 'neutral'} className="!px-2 !py-0.5 !text-[10px]">
                             {PRIORITY_META[task.priority]}
                           </Badge>
-                          {task.dueDate && (
-                            <span className={clsx('inline-flex items-center gap-1', overdue && 'font-medium text-negative')}>
-                              <Clock size={11} aria-hidden="true" />
-                              {overdue ? 'En retard · ' : ''}
-                              {formatDate(task.dueDate, 'short')}
-                            </span>
-                          )}
                         </div>
                         {task.notes && <p className="mt-1.5 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-muted">{task.notes}</p>}
                       </div>
@@ -968,7 +924,6 @@ export default function Agenda() {
       <TaskModal
         open={taskModalOpen}
         task={editingTask}
-        defaultDate={taskDefaultDate}
         onClose={() => {
           setTaskModalOpen(false);
           setEditingTask(null);

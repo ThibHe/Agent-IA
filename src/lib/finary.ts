@@ -101,6 +101,9 @@ function normalizeHolding(raw: unknown, index: number): Holding | null {
     currentPrice: toNumber(raw.currentPrice),
     currency: 'EUR',
     purchaseDate: isValidISODate(raw.purchaseDate) ? raw.purchaseDate : undefined,
+    buyPrice: raw.buyPrice !== undefined && raw.buyPrice !== null ? toNumber(raw.buyPrice) : undefined,
+    sellPrice: raw.sellPrice !== undefined && raw.sellPrice !== null ? toNumber(raw.sellPrice) : undefined,
+    annualIncome: raw.annualIncome !== undefined && raw.annualIncome !== null ? Math.max(0, toNumber(raw.annualIncome)) : undefined,
     updatedAt: toStr(raw.updatedAt, new Date().toISOString()),
   };
 }

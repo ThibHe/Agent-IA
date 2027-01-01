@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import clsx from 'clsx';
-import { ArrowDownRight, ArrowRight, ArrowUpRight, History, Landmark, ShieldCheck, Unlink } from 'lucide-react';
+import { ArrowDownRight, ArrowRight, ArrowUpRight, Coins, History, Landmark, ShieldCheck, Unlink } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
   PERIODS,
@@ -13,7 +13,7 @@ import {
   portfolioStats,
   sortSnapshots,
 } from '../lib/finance';
-import { formatCurrency, formatDate, formatPercent, formatSignedCurrency } from '../lib/format';
+import { formatCurrency, formatDate, formatPercent, formatSignedCurrency, toISODate } from '../lib/format';
 import { disconnectFinary, fetchFinaryStatus, normalizeBackendUrl } from '../lib/finary';
 import { STORAGE_KEYS, writeJSON } from '../lib/storage';
 import type { Period } from '../types';
@@ -43,6 +43,7 @@ interface PeriodMove {
 export default function Patrimoine({ embedded = false }: { embedded?: boolean } = {}) {
   const { finance, toast, settings } = useApp();
   const [period, setPeriod] = useState<Period>('1y');
+  const [mode, setMode] = useState<'net' | 'brut'>('net');
   const [finaryStatus, setFinaryStatus] = useState<'unknown' | 'connected' | 'disconnected'>('unknown');
   const [disconnecting, setDisconnecting] = useState(false);
 
@@ -56,6 +57,26 @@ export default function Patrimoine({ embedded = false }: { embedded?: boolean } 
   const periodLabel = PERIODS.find((item) => item.id === period)?.label ?? '';
   const monthlyCharges = useMemo(() => finance.liabilities.reduce((sum, item) => sum + (item.monthlyPayment ?? 0), 0), [finance.liabilities]);
   const finaryBackend = normalizeBackendUrl(settings.finary.backendUrl);
+
+  // Rendement en dividendes et loyers : dividendes encaissés sur 12 mois (journal)
+  // + revenus annuels renseignés sur les actifs (loyers SCPI, dividendes connus).
+  const income = useMemo(() => {
+    const cutoff = toISODate(new Date(Date.now() - 365 * 86_400_000));
+    const dividends = finance.transactions
+      .filter((transaction) => transaction.type === 'dividend' && transaction.date >= cutoff)
+      .reduce((sum, transaction) => sum + Math.abs(transaction.amount), 0);
+    const declared = finance.holdings.reduce((sum, holding) => sum + (holding.annualIncome ?? 0), 0);
+    const scpiIncome = finance.holdings.filter((holding) => holding.category === 'scpi').reduce((sum, holding) => sum + (holding.annualIncome ?? 0), 0);
+    const total = dividends + declared;
+    return {
+      dividends,
+      declared,
+      scpiIncome,
+      total,
+      yield: portfolio.value > 0 ? (total / portfolio.value) * 100 : null,
+      yieldOnCost: portfolio.invested > 0 ? (total / portfolio.invested) * 100 : null,
+    };
+  }, [finance.transactions, finance.holdings, portfolio.value, portfolio.invested]);
 
   // Points de performance : meilleure et moins bonne variation entre deux relevés consécutifs.
   const insights = useMemo(() => {
@@ -132,23 +153,63 @@ export default function Patrimoine({ embedded = false }: { embedded?: boolean } 
         />
       )}
 
+      {/* Bascule brut / net */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <p className="section-kicker">Mode de lecture</p>
+          <p className="mt-1 text-xs text-muted">
+            {mode === 'net'
+              ? 'Patrimoine net = actifs bruts − dettes.'
+              : 'Patrimoine brut = valeur de tous les actifs, avant déduction des dettes.'}
+          </p>
+        </div>
+        <div className="inline-flex items-center gap-1 self-start rounded-xl border border-border bg-white/[0.025] p-1 sm:self-auto" role="group" aria-label="Affichage brut ou net">
+          {([
+            { id: 'net' as const, label: 'Net' },
+            { id: 'brut' as const, label: 'Brut' },
+          ]).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setMode(item.id)}
+              aria-pressed={mode === item.id}
+              className={clsx(
+                'rounded-lg px-4 py-1.5 text-xs font-semibold transition-all duration-200 focus-visible:ring-2 focus-visible:ring-accent/50',
+                mode === item.id ? 'bg-accent/20 text-ink shadow-inset' : 'text-muted hover:text-ink',
+              )}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Indicateurs */}
       <section className="grid gap-5 sm:grid-cols-2 xl:grid-cols-4" aria-label="Synthèse du patrimoine">
-        <div className="card p-4 sm:p-5">
-          <p className="section-kicker">Patrimoine net</p>
-          <p className="tabular mt-2.5 text-2xl font-semibold tracking-tight text-ink">{formatCurrency(summary.netWorth)}</p>
+        <div className={clsx('card p-4 sm:p-5', mode === 'brut' && 'border-accent/40 bg-accent/[0.06]')}>
+          <p className="section-kicker">{mode === 'net' ? 'Patrimoine net' : 'Patrimoine brut'}</p>
+          <p className="tabular mt-2.5 text-2xl font-semibold tracking-tight text-ink">
+            {formatCurrency(mode === 'net' ? summary.netWorth : summary.grossAssets)}
+          </p>
           <p className="mt-1.5 text-xs leading-relaxed text-muted">
-            {change ? (
-              <>
-                <span className={clsx('tabular font-semibold', change.absolute > 0 ? 'text-positive' : change.absolute < 0 ? 'text-negative' : 'text-muted')}>
-                  {formatSignedCurrency(change.absolute)}
-                </span>{' '}
-                <span className={clsx('tabular', change.absolute > 0 ? 'text-positive' : change.absolute < 0 ? 'text-negative' : 'text-muted')}>
-                  ({formatPercent(change.percent, { decimals: 1 })}) · {periodLabel} · depuis le {formatDate(change.since, 'short')}
-                </span>
-              </>
+            {mode === 'net' ? (
+              change ? (
+                <>
+                  <span className={clsx('tabular font-semibold', change.absolute > 0 ? 'text-positive' : change.absolute < 0 ? 'text-negative' : 'text-muted')}>
+                    {formatSignedCurrency(change.absolute)}
+                  </span>{' '}
+                  <span className={clsx('tabular', change.absolute > 0 ? 'text-positive' : change.absolute < 0 ? 'text-negative' : 'text-muted')}>
+                    ({formatPercent(change.percent, { decimals: 1 })}) · {periodLabel} · depuis le {formatDate(change.since, 'short')}
+                  </span>
+                </>
+              ) : (
+                'Aucun relevé de référence sur la période.'
+              )
             ) : (
-              'Aucun relevé de référence sur la période.'
+              <>
+                Actifs {formatCurrency(summary.grossAssets)} − dettes {formatCurrency(summary.liabilities)} ={' '}
+                <span className="tabular font-semibold text-ink">{formatCurrency(summary.netWorth)} net</span>.
+              </>
             )}
           </p>
         </div>
@@ -187,6 +248,38 @@ export default function Patrimoine({ embedded = false }: { embedded?: boolean } 
                 </>
               )}
           </p>
+        </div>
+      </section>
+
+      {/* Rendement en dividendes et loyers */}
+      <section className="card relative overflow-hidden p-4 sm:p-5" aria-label="Rendement en dividendes et loyers">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-positive/30 bg-positive/10 text-positive">
+              <Coins size={20} aria-hidden="true" />
+            </span>
+            <div>
+              <p className="section-kicker">Rendement en dividendes &amp; loyers</p>
+              <p className="tabular mt-2 text-2xl font-semibold tracking-tight text-ink">
+                {formatCurrency(income.total)}
+                <span className="ml-2 text-base font-medium text-positive">
+                  {income.yield !== null ? formatPercent(income.yield, { signed: false, decimals: 2 }) : '—'}
+                </span>
+              </p>
+              <p className="mt-1.5 text-xs leading-relaxed text-muted">
+                Revenu annuel estimé : {formatCurrency(income.dividends)} de dividendes sur 12 mois et {formatCurrency(income.declared)} de revenus déclarés sur les actifs
+                {income.scpiIncome > 0 ? ` (dont ${formatCurrency(income.scpiIncome)} de loyers SCPI)` : ' (renseignez les loyers SCPI dans la fiche de l’actif)'}.
+                {income.yieldOnCost !== null && ` · ${formatPercent(income.yieldOnCost, { signed: false, decimals: 2 })} du capital investi.`}
+              </p>
+            </div>
+          </div>
+          <div className="shrink-0 rounded-xl border border-border/70 bg-white/[0.025] px-4 py-3 text-right">
+            <p className="section-kicker">Rendement / valeur</p>
+            <p className="tabular mt-1 text-xl font-semibold text-positive">
+              {income.yield !== null ? formatPercent(income.yield, { signed: false, decimals: 2 }) : '—'}
+            </p>
+            <p className="mt-0.5 text-[11px] text-muted">sur {formatCurrency(portfolio.value)} d’actifs</p>
+          </div>
         </div>
       </section>
 

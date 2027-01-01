@@ -54,6 +54,7 @@ const AI_MAX_INPUT_CHARS = 24000;
 const AI_MAX_OUTPUT_TOKENS = 2048;
 const UPSTREAM_TIMEOUT_MS = 25_000;
 const GEMINI_TIMEOUT_MS = 45_000;
+const CAR_TIMEOUT_MS = 15_000;
 
 const MCP_URL = 'https://public-api.finary.com/mcp';
 const CLERK_BASE = 'https://clerk.finary.com';
@@ -351,6 +352,209 @@ async function handleGeminiChat(request: Request, origin: string | null): Promis
   } finally {
     clearTimeout(timer);
   }
+}
+
+// --- Recherche de voitures (agrégation AutoScout24) --------------------------
+
+interface CarCriteria {
+  make: string;
+  model: string;
+  trims: string;
+  yearMin: number;
+  yearMax: number;
+  maxMileage: number;
+  maxPrice: number;
+}
+
+interface CarListing {
+  id: string;
+  source: string;
+  title: string;
+  version: string;
+  price: number;
+  mileage: number | null;
+  year: number | null;
+  fuel: string;
+  transmission: string;
+  location: string;
+  image: string | null;
+  url: string;
+}
+
+const carCache = new Map<string, { at: number; payload: unknown }>();
+const CAR_CACHE_MS = 5 * 60 * 1000;
+
+function normalizeCarText(value: unknown, max = 40): string {
+  return typeof value === 'string' ? value.trim().replace(/[^\p{L}\p{N}\s\-]/gu, '').slice(0, max) : '';
+}
+
+function carNumber(value: unknown, min: number, max: number, fallback: number): number {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' ? Number(value.replace(/\s/g, '').replace(',', '.')) : NaN;
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(parsed)));
+}
+
+function slugifyCar(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function normalizeTrimText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+/** Le mot recherché ne doit pas être collé derrière une lettre (évite « RT » dans « Sportpaket »). */
+function trimMatches(haystack: string, trim: string): boolean {
+  if (!trim) return false;
+  let index = haystack.indexOf(trim);
+  while (index >= 0) {
+    const before = index > 0 ? haystack[index - 1] : ' ';
+    if (!/[a-z0-9]/.test(before)) return true;
+    index = haystack.indexOf(trim, index + 1);
+  }
+  return false;
+}
+
+function parseCarMileage(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value !== 'string') return null;
+  const digits = value.replace(/[^0-9]/g, '');
+  return digits ? Number(digits) : null;
+}
+
+function parseCarRegistrationYear(value: unknown): number | null {
+  if (typeof value !== 'string') return null;
+  const match = /(\d{2})[-/](\d{4})/.exec(value) ?? /(\d{4})[:-](\d{2})/.exec(value);
+  if (!match) return null;
+  return match[1].length === 4 ? Number(match[1]) : Number(match[2]);
+}
+
+async function handleCarSearch(request: Request, origin: string | null): Promise<Response> {
+  const parsed = await readJsonBody(request, 8 * 1024);
+  if (!parsed.ok) return withOrigin(json({ error: parsed.message }, parsed.status), origin);
+  const body = (parsed.value && typeof parsed.value === 'object' ? parsed.value : {}) as Record<string, unknown>;
+  const criteria: CarCriteria = {
+    make: normalizeCarText(body.make, 30),
+    model: normalizeCarText(body.model, 40),
+    trims: typeof body.trims === 'string' ? body.trims.trim().slice(0, 120) : Array.isArray(body.trims) ? body.trims.filter((item): item is string => typeof item === 'string').join(', ').slice(0, 120) : '',
+    yearMin: carNumber(body.yearMin, 1950, 2100, 2011),
+    yearMax: carNumber(body.yearMax, 1950, 2100, 2023),
+    maxMileage: carNumber(body.maxMileage, 0, 2_000_000, 110000),
+    maxPrice: carNumber(body.maxPrice, 0, 10_000_000, 50000),
+  };
+  if (!criteria.make || !criteria.model) {
+    return withOrigin(json({ error: 'La marque et le modèle sont obligatoires.' }, 400), origin);
+  }
+  if (criteria.yearMin > criteria.yearMax) {
+    return withOrigin(json({ error: 'L’année minimale doit être inférieure ou égale à l’année maximale.' }, 400), origin);
+  }
+  const trims = criteria.trims.split(',').map((item) => item.trim()).filter(Boolean);
+  const cacheKey = `${criteria.make}|${criteria.model}|${trims.join(',')}|${criteria.yearMin}|${criteria.yearMax}|${criteria.maxMileage}|${criteria.maxPrice}`;
+  const cached = carCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < CAR_CACHE_MS) {
+    return withOrigin(json(cached.payload), origin);
+  }
+
+  const params = new URLSearchParams({
+    atype: 'C',
+    cy: 'F',
+    fregfrom: String(criteria.yearMin),
+    fregto: String(criteria.yearMax),
+    kmto: String(criteria.maxMileage),
+    priceto: String(criteria.maxPrice),
+    sort: 'price',
+    desc: '0',
+  });
+  const target = `https://www.autoscout24.fr/lst/${encodeURIComponent(slugifyCar(criteria.make))}/${encodeURIComponent(slugifyCar(criteria.model))}?${params.toString()}`;
+  let htmlText = '';
+  try {
+    const response = await fetch(target, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml',
+        'Accept-Language': 'fr-FR,fr;q=0.9,en;q=0.6',
+      },
+      signal: AbortSignal.timeout(CAR_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      console.warn(`AutoScout24: réponse HTTP ${response.status}.`);
+      return withOrigin(json({ error: 'AutoScout24 n’a pas répondu correctement. Réessayez plus tard.' }, 502), origin);
+    }
+    htmlText = await response.text();
+  } catch {
+    return withOrigin(json({ error: 'Impossible de joindre AutoScout24 pour le moment.' }, 502), origin);
+  }
+  const match = /<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/.exec(htmlText);
+  if (!match) {
+    return withOrigin(json({ error: 'La réponse d’AutoScout24 est illisible (format inattendu).' }, 502), origin);
+  }
+  let pageProps: Record<string, unknown> = {};
+  try {
+    const data = JSON.parse(match[1]) as { props?: { pageProps?: Record<string, unknown> } };
+    pageProps = data.props?.pageProps ?? {};
+  } catch {
+    return withOrigin(json({ error: 'La réponse d’AutoScout24 est illisible.' }, 502), origin);
+  }
+  const rawListings = Array.isArray(pageProps.listings) ? (pageProps.listings as Array<Record<string, unknown>>) : [];
+  const normalizedTrims = trims.map(normalizeTrimText).filter(Boolean);
+  const listings: CarListing[] = [];
+  for (const raw of rawListings) {
+    const listing = itemRecord(raw);
+    const vehicle = itemRecord(listing.vehicle);
+    const priceRecord = itemRecord(listing.price);
+    const tracking = itemRecord(listing.tracking);
+    const location = itemRecord(listing.location);
+    const title = str(listing.title, `${criteria.make} ${criteria.model}`);
+    const version = str(vehicle.modelVersionInput) || str(vehicle.variant) || str(listing.subtitle);
+    const year = parseCarRegistrationYear(tracking.firstRegistration) ?? parseCarRegistrationYear(str(vehicle.firstRegistration));
+    const mileageRaw = tracking.mileage ?? vehicle.mileageInKm;
+    const mileage = parseCarMileage(mileageRaw);
+    const price = num(priceRecord.priceRaw) || num(listing.price);
+    if (!price || price > criteria.maxPrice) continue;
+    if (mileage !== null && mileage > criteria.maxMileage) continue;
+    if (year !== null && (year < criteria.yearMin || year > criteria.yearMax)) continue;
+    if (normalizedTrims.length > 0) {
+      const haystack = normalizeTrimText(`${title} ${version}`);
+      if (!normalizedTrims.some((trim) => trimMatches(haystack, trim))) continue;
+    }
+    const urlPath = str(listing.url);
+    if (!urlPath) continue;
+    const images = Array.isArray(listing.images) ? listing.images : [];
+    listings.push({
+      id: str(listing.id, urlPath),
+      source: 'AutoScout24',
+      title,
+      version,
+      price,
+      mileage,
+      year,
+      fuel: str(vehicle.fuel),
+      transmission: str(vehicle.transmission),
+      location: [location.city ? String(location.city) : '', location.zip ? String(location.zip) : ''].filter(Boolean).join(' · '),
+      image: typeof images[0] === 'string' ? (images[0] as string) : null,
+      url: urlPath.startsWith('http') ? urlPath : `https://www.autoscout24.fr${urlPath}`,
+    });
+  }
+  listings.sort((a, b) => a.price - b.price);
+  const payload = {
+    source: 'AutoScout24',
+    sourceUrl: target,
+    fetchedAt: new Date().toISOString(),
+    total: listings.length,
+    listings,
+  };
+  if (carCache.size > 50) carCache.clear();
+  carCache.set(cacheKey, { at: Date.now(), payload });
+  return withOrigin(json(payload), origin);
 }
 
 // --- OAuth ------------------------------------------------------------------
@@ -708,6 +912,9 @@ interface HoldingOut {
   currentPrice: number;
   currency: 'EUR';
   purchaseDate?: string;
+  /** SCPI uniquement : prix de souscription et valeur de retrait. */
+  buyPrice?: number;
+  sellPrice?: number;
   updatedAt: string;
 }
 
@@ -759,8 +966,11 @@ function mapAccountHoldings(
     if (itemType === 'security' || itemType === 'cash') {
       const quantity = num(a.quantity) || (num(a.current_price) > 0 ? nativeValue / num(a.current_price) : 1);
       const nativeUnitPrice = num(a.current_price) || (quantity > 0 ? nativeValue / quantity : 0);
-      // Le coût de revient Finary (cost_basis) sert de référence au capital investi ; à défaut, prix d'achat puis cours actuel.
-      const nativeAvgPrice = (quantity > 0 && num(a.cost_basis) > 0 ? num(a.cost_basis) / quantity : 0) || num(a.buying_price) || nativeUnitPrice;
+      // Le coût de revient Finary (cost_basis) sert de référence au capital investi ; à défaut,
+      // le prix d'achat. Si aucun coût n'est connu, on ne remplace JAMAIS par le cours actuel
+      // (cela ferait passer la valeur de marché pour un montant investi).
+      const costTotal = num(a.cost_basis) > 0 ? num(a.cost_basis) : num(a.buying_price) > 0 ? num(a.buying_price) * quantity : 0;
+      const nativeAvgPrice = quantity > 0 && costTotal > 0 ? costTotal / quantity : 0;
       const name = str(a.name, itemType === 'cash' ? accountName : 'Actif');
       const symbol = str(a.symbol);
       const holding: HoldingOut = {
@@ -803,6 +1013,8 @@ function mapAccountHoldings(
     }
 
     if (itemType === 'fiat-holdings') {
+      // Espèces / livrets : pas de coût de revient distinct de la valeur. On ne les compte donc
+      // pas dans le montant investi (avgPrice = 0) pour ne pas gonfler le coût d'acquisition.
       const quantity = num(a.quantity) || valueEur;
       holdings.push({
         id: `finary_${holdingId}`,
@@ -810,7 +1022,7 @@ function mapAccountHoldings(
         symbol: str(currencyAttrs.code),
         category: categoryForAccount(accountType) === 'autres' ? 'epargne' : categoryForAccount(accountType),
         quantity: round6(quantity),
-        avgPrice: 1,
+        avgPrice: 0,
         currentPrice: round6(quantity > 0 ? valueEur / quantity : 1),
         currency: 'EUR',
         updatedAt,
@@ -821,15 +1033,23 @@ function mapAccountHoldings(
     if (itemType === 'scpi-holdings') {
       const shares = num(a.shares) || num(a.quantity);
       const currentPriceEur = shares > 0 ? valueEur / shares : 0;
-      const boughtEur = num(a.buying_price) > 0 ? toEur(num(a.buying_price), nativeCurrency, ctx) : currentPriceEur;
-      const holding: HoldingOut = {
+      const boughtEur = num(a.buying_price) > 0 ? toEur(num(a.buying_price), nativeCurrency, ctx) : 0;
+      const scpiAttrs = itemRecord(scpiRef?.attributes);
+      const scpiSubscription = num(scpiAttrs.subscription_price);
+      const scpiWithdrawal = num(scpiAttrs.current_price);
+      const scpiCurrency = str(scpiAttrs.current_price_currency_code, 'EUR') || 'EUR';
+      const buyPrice = num(a.buying_price) > 0 ? toEur(num(a.buying_price), nativeCurrency, ctx) : scpiSubscription > 0 ? toEur(scpiSubscription, scpiCurrency, ctx) : 0;
+      const sellPrice = scpiWithdrawal > 0 ? toEur(scpiWithdrawal, scpiCurrency, ctx) : currentPriceEur;
+      const holding: HoldingOut & { buyPrice?: number; sellPrice?: number } = {
         id: `finary_${holdingId}`,
         name: scpiName || accountName,
         symbol: '',
         category: 'scpi',
         quantity: round6(shares),
-        avgPrice: round6(boughtEur),
+        avgPrice: round6(buyPrice || boughtEur),
         currentPrice: round6(currentPriceEur),
+        buyPrice: buyPrice > 0 ? round6(buyPrice) : undefined,
+        sellPrice: sellPrice > 0 ? round6(sellPrice) : undefined,
         currency: 'EUR',
         updatedAt,
       };
@@ -847,7 +1067,7 @@ function mapAccountHoldings(
         symbol: str(a.symbol),
         category: categoryForAccount(accountType),
         quantity: round6(quantity),
-        avgPrice: round6(toEur(num(a.buying_price) || (quantity > 0 ? nativeValue / quantity : 0), nativeCurrency, ctx)),
+        avgPrice: round6(num(a.buying_price) > 0 ? toEur(num(a.buying_price), nativeCurrency, ctx) : 0),
         currentPrice: round6(quantity > 0 ? valueEur / quantity : 0),
         currency: 'EUR',
         updatedAt,
@@ -1131,6 +1351,13 @@ const server = Bun.serve({
           return withCors(aiError('Trop de messages envoyés. Réessayez dans une minute.', 429));
         }
         return await handleGeminiChat(request, origin);
+      }
+
+      if (url.pathname === '/api/cars/search' && request.method === 'POST') {
+        if (!allowRequest(`cars:${clientIp(request)}`, 20)) {
+          return withCors(json({ error: 'Trop de recherches. Réessayez dans une minute.' }, 429));
+        }
+        return await handleCarSearch(request, origin);
       }
 
       if (url.pathname === '/api/finary/status' && request.method === 'GET') {

@@ -3,6 +3,7 @@ import clsx from 'clsx';
 import {
   BrainCircuit,
   CalendarDays,
+  Car,
   FolderOpen,
   Landmark,
   LayoutDashboard,
@@ -35,6 +36,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/actualites', label: 'Actualités', icon: Newspaper },
   { to: '/automatisations', label: 'Automatisations', icon: Zap },
   { to: '/documents', label: 'Documents', icon: FolderOpen },
+  { to: '/voitures', label: 'Voitures', icon: Car },
   { to: '/parametres', label: 'Paramètres', icon: Settings },
 ];
 

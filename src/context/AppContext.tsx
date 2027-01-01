@@ -226,6 +226,9 @@ function normalizeFinance(raw: unknown): FinanceData {
       currentPrice: toNumber(item.currentPrice),
       currency: 'EUR' as const,
       purchaseDate: isValidISODate(item.purchaseDate) ? item.purchaseDate : undefined,
+      buyPrice: item.buyPrice !== undefined && item.buyPrice !== null ? toNumber(item.buyPrice) : undefined,
+      sellPrice: item.sellPrice !== undefined && item.sellPrice !== null ? toNumber(item.sellPrice) : undefined,
+      annualIncome: item.annualIncome !== undefined && item.annualIncome !== null ? Math.max(0, toNumber(item.annualIncome)) : undefined,
       updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : new Date().toISOString(),
     }));
 

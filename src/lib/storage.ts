@@ -9,6 +9,7 @@ export const STORAGE_KEYS = {
   automations: 'jarvis.automations.v1',
   reminded: 'jarvis.agenda.reminded.v1',
   chatUi: 'jarvis.chat.ui.v1',
+  cars: 'jarvis.cars.v1',
 } as const;
 
 export function readJSON<T>(key: string): T | null {

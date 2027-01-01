@@ -206,6 +206,64 @@ export function Sparkline({ data, tone = 'accent' }: { data: SeriesPoint[]; tone
 }
 
 // ---------------------------------------------------------------------------
+// Mini-courbe de flux pour la fiche d’un actif
+// ---------------------------------------------------------------------------
+
+export function AssetFlowChart({ data, height = 180 }: { data: SeriesPoint[]; height?: number }) {
+  const reduceMotion = useReducedMotion();
+  const gradientId = `flow-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
+  if (data.length < 2) return null;
+  const strokeColor = 'rgb(var(--accent-bright))';
+  return (
+    <div style={{ height }} className="w-full">
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+          <defs>
+            <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={strokeColor} stopOpacity={0.34} />
+              <stop offset="100%" stopColor={strokeColor} stopOpacity={0} />
+            </linearGradient>
+          </defs>
+          <CartesianGrid stroke="rgba(255,255,255,0.055)" strokeDasharray="3 6" vertical={false} />
+          <XAxis
+            dataKey="date"
+            tickFormatter={(value: string) => formatAxisDate(value, '1y')}
+            tickLine={false}
+            axisLine={false}
+            tick={{ fill: '#9CA3AF', fontSize: 10 }}
+            interval="preserveStartEnd"
+            minTickGap={20}
+            dy={6}
+          />
+          <YAxis
+            tickFormatter={(value: number) => compactAxisCurrency(value)}
+            tickLine={false}
+            axisLine={false}
+            tick={{ fill: '#9CA3AF', fontSize: 10 }}
+            width={54}
+            domain={['auto', 'auto']}
+          />
+          <Tooltip
+            content={<EvolutionTooltip accentColor="#FF6B81" />}
+            cursor={{ stroke: 'rgba(255,255,255,0.16)', strokeDasharray: '4 4' }}
+          />
+          <Area
+            type="monotone"
+            dataKey="value"
+            stroke={strokeColor}
+            strokeWidth={2}
+            fill={`url(#${gradientId})`}
+            dot={false}
+            isAnimationActive={!reduceMotion}
+            animationDuration={550}
+          />
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Répartition du patrimoine (diagramme interactif)
 // ---------------------------------------------------------------------------
 
@@ -240,7 +298,6 @@ export function AllocationChart({
   const [hovered, setHovered] = useState<number | null>(null);
   const [pinned, setPinned] = useState<number | null>(null);
   const activeIndex = hovered ?? pinned;
-  const activeSlice = activeIndex !== null && activeIndex >= 0 && activeIndex < data.length ? data[activeIndex] : null;
 
   if (data.length === 0) {
     return <EmptyState icon={PieChartIcon} title="Aucune répartition à afficher" description={emptyDescription} compact className="py-10" />;
@@ -251,7 +308,12 @@ export function AllocationChart({
       <div className="relative mx-auto h-[250px] w-full max-w-[320px]">
         <ResponsiveContainer width="100%" height="100%">
           <PieChart>
-            <Tooltip content={<AllocationTooltip />} />
+            <Tooltip
+              content={<AllocationTooltip />}
+              offset={14}
+              allowEscapeViewBox={{ x: true, y: true }}
+              wrapperStyle={{ pointerEvents: 'none', zIndex: 30, outline: 'none' }}
+            />
             <Pie
               data={data}
               dataKey="value"
@@ -282,15 +344,11 @@ export function AllocationChart({
           </PieChart>
         </ResponsiveContainer>
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-8 text-center">
-          <p className="max-w-full truncate text-[11px] font-medium uppercase tracking-wider text-muted">
-            {activeSlice ? activeSlice.label : 'Actifs'}
-          </p>
+          <p className="max-w-full truncate text-[11px] font-medium uppercase tracking-wider text-muted">Actifs</p>
           <p className="tabular mt-1 max-w-full truncate text-xl font-semibold tracking-tight text-ink">
-            {formatCurrency(activeSlice ? activeSlice.value : total, { compact: (activeSlice ? activeSlice.value : total) >= 1_000_000, decimals: 0 })}
+            {formatCurrency(total, { compact: total >= 1_000_000, decimals: 0 })}
           </p>
-          <p className="tabular mt-0.5 text-[11px] text-muted">
-            {activeSlice ? formatPercent(activeSlice.share, { signed: false, decimals: 1 }) : '100 %'}
-          </p>
+          <p className="tabular mt-0.5 text-[11px] text-muted">100 %</p>
         </div>
       </div>
 
@@ -321,7 +379,7 @@ export function AllocationChart({
           );
         })}
       </div>
-      <p className="mt-3 px-2 text-[11px] leading-relaxed text-muted/70">Survolez ou touchez une catégorie pour afficher son montant.</p>
+      <p className="mt-3 px-2 text-[11px] leading-relaxed text-muted/70">Survolez une part ou une catégorie : la bulle d’information suit le curseur.</p>
     </div>
   );
 }

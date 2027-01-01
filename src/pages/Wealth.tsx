@@ -11,9 +11,9 @@ import Patrimoine from './Patrimoine';
 type WealthView = 'ensemble' | 'operations' | 'investissements';
 
 const VIEWS: { id: WealthView; label: string; hint: string; icon: LucideIcon }[] = [
-  { id: 'ensemble', label: 'Vue d’ensemble', hint: 'Patrimoine, répartition et relevés', icon: Landmark },
-  { id: 'operations', label: 'Crédits & opérations', hint: 'Crédits et échéancier', icon: CreditCard },
-  { id: 'investissements', label: 'Investissements', hint: 'Positions et performances', icon: TrendingUp },
+  { id: 'ensemble', label: 'Vue d’ensemble', hint: 'Patrimoine brut, net, répartition', icon: Landmark },
+  { id: 'investissements', label: 'Investissements', hint: 'Positions, performances et fiches', icon: TrendingUp },
+  { id: 'operations', label: 'Crédits', hint: 'Crédits et échéancier', icon: CreditCard },
 ];
 
 function normalizeView(value: string | null): WealthView {

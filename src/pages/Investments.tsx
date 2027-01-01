@@ -7,10 +7,15 @@ import {
   ArrowUp,
   ArrowUpDown,
   ChevronRight,
+  Coins,
+  ExternalLink,
   History,
   Info,
+  Newspaper,
   RotateCcw,
+  Save,
   Search,
+  Sparkles,
   TrendingUp,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -43,7 +48,9 @@ import {
   type Period,
   type Transaction,
 } from '../types';
-import { EvolutionChart } from '../components/charts';
+import { AssetFlowChart, EvolutionChart } from '../components/charts';
+import { MarkdownContent } from '../components/chat/Markdown';
+import { AiError, isAiConfigured, requestAiCompletion } from '../lib/ai';
 import { Badge, ConfirmDialog, EmptyState, InfoBanner, Modal, PageHeader } from '../components/ui';
 
 type SortKey = 'name' | 'symbol' | 'quantity' | 'avgPrice' | 'invested' | 'value' | 'gain' | 'performance' | 'allocation';
@@ -71,6 +78,7 @@ function HoldingModal({
   const [avgPrice, setAvgPrice] = useState('');
   const [currentPrice, setCurrentPrice] = useState('');
   const [purchaseDate, setPurchaseDate] = useState('');
+  const [annualIncome, setAnnualIncome] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -82,6 +90,7 @@ function HoldingModal({
     setAvgPrice(holding ? String(holding.avgPrice) : '');
     setCurrentPrice(holding ? String(holding.currentPrice) : '');
     setPurchaseDate(holding?.purchaseDate ?? '');
+    setAnnualIncome(holding?.annualIncome !== undefined ? String(holding.annualIncome) : '');
     setError('');
   }, [open, holding]);
 
@@ -117,6 +126,11 @@ function HoldingModal({
       setError('La date d’acquisition doit être une date valide, antérieure ou égale à aujourd’hui.');
       return;
     }
+    const incomeValue = annualIncome.trim() === '' ? undefined : Number(annualIncome);
+    if (incomeValue !== undefined && (!Number.isFinite(incomeValue) || incomeValue < 0)) {
+      setError('Le revenu annuel doit être un nombre positif ou nul.');
+      return;
+    }
     onSave({
       id: holding?.id ?? uid('hold'),
       name: name.trim(),
@@ -127,6 +141,9 @@ function HoldingModal({
       currentPrice: currentValue,
       currency: 'EUR',
       purchaseDate: purchaseDate || undefined,
+      buyPrice: holding?.buyPrice,
+      sellPrice: holding?.sellPrice,
+      annualIncome: incomeValue,
       updatedAt: new Date().toISOString(),
     });
   };
@@ -197,6 +214,12 @@ function HoldingModal({
             Cours actuel saisi (€) *
           </label>
           <input id="holding-current-price" type="number" step="any" min="0" className="input tabular" value={currentPrice} onChange={(event) => setCurrentPrice(event.target.value)} inputMode="decimal" placeholder="Ex. 512,30" />
+        </div>
+        <div>
+          <label htmlFor="holding-annual-income" className="label">
+            Revenu annuel connu — facultatif (€)
+          </label>
+          <input id="holding-annual-income" type="number" step="any" min="0" className="input tabular" value={annualIncome} onChange={(event) => setAnnualIncome(event.target.value)} inputMode="decimal" placeholder="Ex. loyers SCPI ou dividendes annuels" />
         </div>
 
         <div className="rounded-xl border border-border/70 bg-white/[0.025] px-3.5 py-3 sm:col-span-2">
@@ -425,6 +448,56 @@ function HoldingAnalysisModal({
   totalValue: number;
   onClose: () => void;
 }) {
+  const { finance, setFinance, settings, news, toast } = useApp();
+  const [synthesis, setSynthesis] = useState('');
+  const [synthesisLoading, setSynthesisLoading] = useState(false);
+  const [synthesisError, setSynthesisError] = useState('');
+  const [incomeDraft, setIncomeDraft] = useState('');
+
+  const holdingId = holding?.id ?? null;
+  useEffect(() => {
+    setSynthesis('');
+    setSynthesisError('');
+    setSynthesisLoading(false);
+    setIncomeDraft(holding?.annualIncome !== undefined ? String(holding.annualIncome) : '');
+  }, [holdingId, holding?.annualIncome]);
+
+  const flows = useMemo(() => {
+    if (!holding) return [];
+    const rows = finance.transactions
+      .filter((transaction) => transaction.holdingId === holding.id)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    let cumulative = 0;
+    const points: { date: string; value: number }[] = [];
+    for (const transaction of rows) {
+      if (transaction.type === 'buy' || transaction.type === 'deposit') cumulative += Math.abs(transaction.amount);
+      else if (transaction.type === 'sell' || transaction.type === 'withdrawal') cumulative = Math.max(0, cumulative - Math.abs(transaction.amount));
+      else continue;
+      const last = points[points.length - 1];
+      if (last && last.date === transaction.date) last.value = cumulative;
+      else points.push({ date: transaction.date, value: cumulative });
+    }
+    return points;
+  }, [finance.transactions, holding]);
+
+  const relatedNews = useMemo(() => {
+    if (!holding) return [];
+    const stopWords = new Set(['fonds', 'world', 'euro', 'group', 'corp', 'inc', 'plc', 'ltd', 'etf', 'scpi', 'physical', 'estimation', 'residence', 'principale', 'international']);
+    const tokens = holding.name
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((token) => token.length >= 3 && !stopWords.has(token));
+    if (holding.symbol && holding.symbol.length >= 2) tokens.push(holding.symbol.toLowerCase());
+    if (tokens.length === 0) return [];
+    return [...news.items]
+      .filter((item) => {
+        const haystack = `${item.title} ${item.summary}`.toLowerCase();
+        return tokens.some((token) => haystack.includes(token));
+      })
+      .sort((a, b) => (b.publishedAt ?? '').localeCompare(a.publishedAt ?? ''))
+      .slice(0, 5);
+  }, [holding, news.items]);
+
   if (!holding) return null;
   const meta = CATEGORY_META[holding.category];
   const value = holdingValue(holding);
@@ -442,17 +515,69 @@ function HoldingAnalysisModal({
   })();
   const gainTone = gain > 0 ? 'text-positive' : gain < 0 ? 'text-negative' : 'text-ink';
   const perfTone = performance === null ? 'text-ink' : performance > 0 ? 'text-positive' : performance < 0 ? 'text-negative' : 'text-ink';
+  const isScpi = holding.category === 'scpi';
+  const buyPrice = holding.buyPrice ?? holding.avgPrice;
+  const sellPrice = holding.sellPrice ?? holding.currentPrice;
+  const scpiSpread = buyPrice > 0 ? ((sellPrice - buyPrice) / buyPrice) * 100 : null;
+  const newsSearchUrl = `https://news.google.com/search?q=${encodeURIComponent(`${holding.name} ${holding.symbol}`.trim())}&hl=fr&gl=FR&ceid=FR:fr`;
+  const incomeValue = holding.annualIncome && value > 0 ? (holding.annualIncome / value) * 100 : null;
+
+  const saveIncome = () => {
+    const parsed = incomeDraft.trim() === '' ? undefined : Number(incomeDraft.replace(',', '.'));
+    if (parsed !== undefined && (!Number.isFinite(parsed) || parsed < 0)) {
+      toast('Le revenu annuel doit être un nombre positif ou nul.', 'error');
+      return;
+    }
+    setFinance((previous) => ({
+      ...previous,
+      holdings: previous.holdings.map((item) => (item.id === holding.id ? { ...item, annualIncome: parsed, updatedAt: new Date().toISOString() } : item)),
+    }));
+    toast(parsed === undefined ? 'Revenu annuel effacé.' : 'Revenu annuel enregistré.', 'success');
+  };
+
+  const generateSynthesis = async () => {
+    if (synthesisLoading) return;
+    if (!isAiConfigured(settings.ai)) {
+      setSynthesisError('Configurez la connexion IA dans Paramètres pour générer une synthèse.');
+      return;
+    }
+    setSynthesisLoading(true);
+    setSynthesisError('');
+    setSynthesis('');
+    const contextLines = [
+      `Actif : ${holding.name}${holding.symbol ? ` (${holding.symbol})` : ''} — ${meta.label}.`,
+      `Valeur actuelle : ${formatCurrency(value)} ; coût de revient : ${formatCurrency(cost)} ; plus-value : ${formatSignedCurrency(gain)} (${formatPercent(performance)}).`,
+      relatedNews.length > 0
+        ? `Actualités associées (titres et résumés fournis par l’application) :\n${relatedNews.map((item) => `- [${item.sourceName}] ${item.title} — ${item.summary}`).join('\n')}`
+        : 'Aucune actualité associée n’est disponible dans l’application.',
+    ];
+    const prompt = `Rédige une synthèse concise (5 à 8 puces maximum) de ce qui est pertinent pour cet actif à partir du contexte fourni. Distingue clairement les faits des hypothèses et rappelle que ce n’est pas un conseil en investissement. N’invente aucune actualité ni aucun chiffre.`;
+    try {
+      const result = await requestAiCompletion(
+        settings.ai,
+        'recherche',
+        [{ role: 'user', content: prompt }],
+        settings.assistantName,
+        { extraContext: contextLines.join('\n') },
+      );
+      setSynthesis(result);
+    } catch (error) {
+      setSynthesisError(error instanceof AiError ? error.message : 'La synthèse IA a échoué.');
+    } finally {
+      setSynthesisLoading(false);
+    }
+  };
 
   return (
     <Modal
       open
       onClose={onClose}
-      title={`Analyse — ${holding.name}`}
+      title={`Fiche — ${holding.name}`}
       description={`${holding.symbol || 'Sans symbole'} · ${meta.label} · Cours au ${formatDate(holding.updatedAt.slice(0, 10), 'medium')}`}
-      size="lg"
+      size="xl"
     >
       <div className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <div className="card-flat p-4">
             <p className="section-kicker">Valeur actuelle</p>
             <p className="tabular mt-2 text-xl font-semibold tracking-tight text-ink">{formatCurrency(value)}</p>
@@ -470,7 +595,7 @@ function HoldingAnalysisModal({
           <div className="card-flat p-4">
             <p className="section-kicker">Plus-value latente</p>
             <p className={clsx('tabular mt-2 text-xl font-semibold tracking-tight', gainTone)}>{formatSignedCurrency(gain)}</p>
-            <p className={clsx('tabular mt-1.5 text-[11px] font-medium', gainTone)}>{formatPercent(performance)}</p>
+            <p className={clsx('tabular mt-1.5 text-[11px] font-medium', perfTone)}>{formatPercent(performance)}</p>
           </div>
           <div className="card-flat p-4">
             <p className="section-kicker">
@@ -489,39 +614,169 @@ function HoldingAnalysisModal({
           </div>
         </div>
 
+        {/* SCPI : prix d’achat et de vente */}
+        {isScpi && (
+          <div className="rounded-2xl border border-accent/25 bg-accent/[0.05] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[13px] font-semibold text-ink">SCPI — prix d’achat et de vente</p>
+              <p className="text-[11px] text-muted">Par part · {formatQuantity(holding.quantity)} part{holding.quantity > 1 ? 's' : ''}</p>
+            </div>
+            <div className="mt-3 grid gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-border/70 bg-white/[0.025] px-3.5 py-3">
+                <p className="section-kicker">Prix d’achat (souscription)</p>
+                <p className="tabular mt-1.5 text-lg font-semibold text-ink">{formatCurrency(buyPrice)}</p>
+              </div>
+              <div className="rounded-xl border border-border/70 bg-white/[0.025] px-3.5 py-3">
+                <p className="section-kicker">Prix de vente / retrait</p>
+                <p className="tabular mt-1.5 text-lg font-semibold text-ink">{formatCurrency(sellPrice)}</p>
+              </div>
+              <div className="rounded-xl border border-border/70 bg-white/[0.025] px-3.5 py-3">
+                <p className="section-kicker">Écart vente / achat</p>
+                <p className={clsx('tabular mt-1.5 text-lg font-semibold', scpiSpread === null ? 'text-muted' : scpiSpread < 0 ? 'text-negative' : 'text-positive')}>
+                  {scpiSpread === null ? '—' : formatPercent(scpiSpread, { decimals: 1 })}
+                </p>
+              </div>
+            </div>
+            <p className="mt-2 text-[11px] leading-relaxed text-muted">Le prix de souscription est le prix d’entrée ; la valeur de retrait est le prix de sortie théorique. Les loyers SCPI sont à renseigner ci-dessous pour être inclus dans le rendement global.</p>
+          </div>
+        )}
+
+        {/* Courbe des flux de l’actif */}
         <div className="rounded-2xl border border-border/70 bg-white/[0.025] p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-[13px] font-medium text-ink">Poids dans le portefeuille</p>
-            <p className="tabular text-[13px] font-semibold text-ink">
-              {allocation === null ? '—' : formatPercent(allocation, { signed: false, decimals: 1 })}
-            </p>
+            <div>
+              <p className="text-[13px] font-medium text-ink">Courbe des flux de l’actif</p>
+              <p className="mt-0.5 text-[11px] text-muted">Capital investi cumulé d’après les achats et ventes enregistrés dans le journal.</p>
+            </div>
+            <p className="tabular text-[11px] text-muted">{finance.transactions.filter((transaction) => transaction.holdingId === holding.id && (transaction.type === 'buy' || transaction.type === 'sell')).length} opération(s)</p>
           </div>
-          <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-white/[0.07]" aria-hidden="true">
-            <div className="h-full rounded-full bg-accent-gradient" style={{ width: `${Math.max(0, Math.min(100, allocation ?? 0))}%` }} />
+          {flows.length >= 2 ? (
+            <div className="mt-3">
+              <AssetFlowChart data={flows} height={190} />
+            </div>
+          ) : (
+            <p className="mt-3 rounded-xl border border-dashed border-border/70 px-3.5 py-5 text-center text-[11px] leading-relaxed text-muted">
+              Pas assez d’opérations d’achat/vente enregistrées pour tracer une courbe pour cet actif. Ajoutez des opérations dans le journal (ou synchronisez-les) pour l’afficher.
+            </p>
+          )}
+        </div>
+
+        <div className="grid gap-4 lg:grid-cols-2">
+          {/* Informations détaillées */}
+          <div className="rounded-2xl border border-border/70 bg-white/[0.025] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[13px] font-medium text-ink">Poids dans le portefeuille</p>
+              <p className="tabular text-[13px] font-semibold text-ink">
+                {allocation === null ? '—' : formatPercent(allocation, { signed: false, decimals: 1 })}
+              </p>
+            </div>
+            <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-white/[0.07]" aria-hidden="true">
+              <div className="h-full rounded-full bg-accent-gradient" style={{ width: `${Math.max(0, Math.min(100, allocation ?? 0))}%` }} />
+            </div>
+            <div className="mt-3 grid gap-x-6 gap-y-1.5 text-[11px] text-muted sm:grid-cols-2">
+              <p className="flex justify-between gap-3">
+                <span>Quantité détenue</span>
+                <span className="tabular text-ink">{formatQuantity(holding.quantity)}</span>
+              </p>
+              <p className="flex justify-between gap-3">
+                <span>Prix moyen d’achat</span>
+                <span className="tabular text-ink">{formatCurrency(holding.avgPrice)}</span>
+              </p>
+              <p className="flex justify-between gap-3">
+                <span>{isScpi ? 'Valeur de retrait' : 'Cours actuel'}</span>
+                <span className="tabular text-ink">{formatCurrency(holding.currentPrice)}</span>
+              </p>
+              <p className="flex justify-between gap-3">
+                <span>Date d’acquisition</span>
+                <span className="tabular text-ink">{holding.purchaseDate ? formatDate(holding.purchaseDate, 'medium') : '—'}</span>
+              </p>
+            </div>
+            <div className="mt-4 border-t border-border/60 pt-3">
+              <label htmlFor="asset-income" className="label">
+                Revenu annuel connu (dividendes ou loyers SCPI, €)
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  id="asset-income"
+                  type="number"
+                  step="any"
+                  min="0"
+                  inputMode="decimal"
+                  className="input tabular max-w-[180px] !py-1.5 !text-[13px]"
+                  value={incomeDraft}
+                  onChange={(event) => setIncomeDraft(event.target.value)}
+                  placeholder="Ex. 820"
+                />
+                <button type="button" className="btn-secondary !px-3 !py-1.5 !text-xs" onClick={saveIncome}>
+                  <Save size={13} aria-hidden="true" />
+                  Enregistrer
+                </button>
+              </div>
+              <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                {incomeValue !== null
+                  ? `Rendement sur la valeur actuelle : ${formatPercent(incomeValue, { signed: false, decimals: 2 })}. Inclus dans le rendement global dividendes & loyers de la vue d’ensemble.`
+                  : 'Ce montant est inclus dans le rendement global dividendes & loyers de la vue d’ensemble.'}
+              </p>
+            </div>
           </div>
-          <div className="mt-3 grid gap-x-6 gap-y-1.5 text-[11px] text-muted sm:grid-cols-2">
-            <p className="flex justify-between gap-3">
-              <span>Quantité détenue</span>
-              <span className="tabular text-ink">{formatQuantity(holding.quantity)}</span>
-            </p>
-            <p className="flex justify-between gap-3">
-              <span>Prix moyen d’achat</span>
-              <span className="tabular text-ink">{formatCurrency(holding.avgPrice)}</span>
-            </p>
-            <p className="flex justify-between gap-3">
-              <span>Cours actuel</span>
-              <span className="tabular text-ink">{formatCurrency(holding.currentPrice)}</span>
-            </p>
-            <p className="flex justify-between gap-3">
-              <span>Date d’acquisition</span>
-              <span className="tabular text-ink">{holding.purchaseDate ? formatDate(holding.purchaseDate, 'medium') : '—'}</span>
-            </p>
+
+          {/* Actualités associées */}
+          <div className="rounded-2xl border border-border/70 bg-white/[0.025] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
+                <Newspaper size={14} aria-hidden="true" />
+                Actualités associées
+              </p>
+              <a href={newsSearchUrl} target="_blank" rel="noopener noreferrer" className="link-accent inline-flex items-center gap-1 text-[11px]">
+                Rechercher sur Google News
+                <ExternalLink size={11} aria-hidden="true" />
+              </a>
+            </div>
+            {relatedNews.length > 0 ? (
+              <ul className="mt-3 space-y-2">
+                {relatedNews.map((item) => (
+                  <li key={item.id} className="rounded-xl border border-border/60 bg-white/[0.02] px-3 py-2">
+                    <a href={item.url} target="_blank" rel="noopener noreferrer" className="block text-[12px] font-medium leading-snug text-ink transition-colors hover:text-accent-bright">
+                      {item.title}
+                    </a>
+                    <p className="mt-1 text-[10px] text-muted">
+                      {item.sourceName}
+                      {item.publishedAt ? ` · ${formatDate(item.publishedAt.slice(0, 10), 'short')}` : ''}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-3 text-[11px] leading-relaxed text-muted">
+                Aucune actualité correspondante dans les flux chargés de la page Actualités. Actualisez vos flux ou utilisez la recherche Google News.
+              </p>
+            )}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button type="button" className="btn-secondary !px-3 !py-1.5 !text-xs" onClick={() => void generateSynthesis()} disabled={synthesisLoading || !isAiConfigured(settings.ai)}>
+                <Sparkles size={13} aria-hidden="true" />
+                {synthesisLoading ? 'Génération…' : 'Synthèse IA'}
+              </button>
+              {!isAiConfigured(settings.ai) && <span className="text-[11px] text-muted">Connexion IA à configurer dans Paramètres.</span>}
+            </div>
+            {synthesisError && (
+              <p className="mt-2 text-[11px] leading-relaxed text-negative" role="alert">
+                {synthesisError}
+              </p>
+            )}
+            {synthesis && (
+              <div className="mt-3 rounded-xl border border-accent/25 bg-accent/[0.05] px-3.5 py-3">
+                <p className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-accent-bright">
+                  <Coins size={12} aria-hidden="true" /> Synthèse IA
+                </p>
+                <MarkdownContent content={synthesis} />
+              </div>
+            )}
           </div>
         </div>
 
         <p className="flex items-start gap-2 rounded-xl border border-border/70 bg-white/[0.02] px-3.5 py-3 text-[11px] leading-relaxed text-muted">
           <Info size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
-          Analyse calculée hors dividendes et hors frais. Le coût de revient provient du cost basis Finary lorsqu’il est disponible ; la performance est la plus-value rapportée au coût de revient.
+          Analyse calculée hors dividendes et hors frais. Le coût de revient provient du cost basis Finary lorsqu’il est disponible ; la performance est la plus-value rapportée au coût de revient. Les actualités affichées proviennent uniquement des flux RSS chargés dans l’application.
         </p>
       </div>
     </Modal>
@@ -542,7 +797,7 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
   const [editingHolding, setEditingHolding] = useState<Holding | null>(null);
   const [splitModalOpen, setSplitModalOpen] = useState(false);
   const [deleteHolding, setDeleteHolding] = useState<Holding | null>(null);
-  const [analysisHolding, setAnalysisHolding] = useState<Holding | null>(null);
+  const [analysisHoldingId, setAnalysisHoldingId] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | AssetCategory>('all');
@@ -550,6 +805,7 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
 
   const stats = useMemo(() => portfolioStats(finance.holdings), [finance.holdings]);
   const holdingsById = useMemo(() => new Map(finance.holdings.map((holding) => [holding.id, holding])), [finance.holdings]);
+  const analysisHolding = analysisHoldingId ? holdingsById.get(analysisHoldingId) ?? null : null;
 
   const now = useMemo(() => new Date(), [finance, period]);
   const series = useMemo(() => portfolioSeries(finance, period, now), [finance, period, now]);
@@ -852,7 +1108,11 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
                       const performanceTone = row.performance === null ? 'text-muted' : row.performance > 0 ? 'text-positive' : row.performance < 0 ? 'text-negative' : 'text-ink';
                       const gainTone = row.gain > 0 ? 'text-positive' : row.gain < 0 ? 'text-negative' : 'text-ink';
                       return (
-                        <tr key={holding.id}>
+                        <tr
+                          key={holding.id}
+                          onClick={() => setAnalysisHoldingId(holding.id)}
+                          className="cursor-pointer transition-colors hover:bg-white/[0.035]"
+                        >
                           <td className="min-w-[190px]">
                             <p className="font-medium text-ink">{holding.name}</p>
                             <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted">
@@ -885,9 +1145,12 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
                               <button
                                 type="button"
                                 className="btn-icon h-8 w-8"
-                                aria-label={`Voir l’analyse de ${holding.name}`}
-                                title="Fiche d’analyse"
-                                onClick={() => setAnalysisHolding(holding)}
+                                aria-label={`Voir la fiche de ${holding.name}`}
+                                title="Ouvrir la fiche détaillée"
+                                onClick={(clickEvent) => {
+                                  clickEvent.stopPropagation();
+                                  setAnalysisHoldingId(holding.id);
+                                }}
                               >
                                 <ChevronRight size={16} aria-hidden="true" />
                               </button>
@@ -1104,7 +1367,7 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
         </div>
       )}
 
-      <HoldingAnalysisModal holding={analysisHolding} totalValue={stats.value} onClose={() => setAnalysisHolding(null)} />
+      <HoldingAnalysisModal holding={analysisHolding} totalValue={stats.value} onClose={() => setAnalysisHoldingId(null)} />
     </div>
   );
 }

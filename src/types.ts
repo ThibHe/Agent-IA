@@ -32,6 +32,11 @@ export interface Holding {
   currency: 'EUR';
   /** Date d'acquisition (facultative) : sert au rendement annualisé. */
   purchaseDate?: string;
+  /** SCPI : prix de souscription (achat) et valeur de retrait (vente). */
+  buyPrice?: number;
+  sellPrice?: number;
+  /** Revenu annuel connu (dividendes ou loyers SCPI), en euros. */
+  annualIncome?: number;
   updatedAt: string;
 }
 
@@ -398,4 +403,34 @@ export interface ToastItem {
   id: string;
   message: string;
   tone: 'success' | 'error' | 'info';
+}
+
+// ---------------------------------------------------------------------------
+// Recherche de voitures
+// ---------------------------------------------------------------------------
+
+export interface CarCriteria {
+  make: string;
+  model: string;
+  /** Versions recherchées, séparées par des virgules (ex. « R/T, Scat Pack, SRT »). */
+  trims: string;
+  yearMin: number;
+  yearMax: number;
+  maxMileage: number;
+  maxPrice: number;
+}
+
+export interface CarListing {
+  id: string;
+  source: string;
+  title: string;
+  version: string;
+  price: number;
+  mileage: number | null;
+  year: number | null;
+  fuel: string;
+  transmission: string;
+  location: string;
+  image: string | null;
+  url: string;
 }
