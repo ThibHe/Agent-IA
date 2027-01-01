@@ -91,6 +91,14 @@ Le site public (`https://thibhe.github.io`) peut appeler ce backend local tant q
 
 Le backend local expose `GET /api/finary/status`, `GET /api/finary/authorize`, `GET /api/finary/callback`, `POST /api/finary/sync`, `GET /api/finary/tools` et `POST /api/finary/disconnect`.
 
+Données récupérées par la synchronisation (outils MCP `get_portfolio_overview`, `accounts`, `holdings`, `get_wealth_history`, tous en lecture seule) :
+
+- **Actifs** : chaque ligne des comptes d'investissement, d'épargne, de crypto et d'immobilier (SCPI), avec quantité, prix moyen et valeur actuelle. Les montants en devise étrangère sont convertis en euros avec les cours fournis par Finary, sinon avec les taux BCE (frankfurter.dev). Catégories JARVIS : les ETF sont reconnus par leur nom (ETF, UCITS, MSCI World, S&P 500, iShares, etc.), le reste va dans Actions ; SCPI, crypto et épargne selon le type Finary.
+- **Crédits** : les emprunts Finary (capital restant dû, mensualité, taux).
+- **Relevés** : l'historique de patrimoine net Finary (famille), sans point inventé.
+- **Non importés** : les comptes bancaires (`checking`), les opérations (aucun outil MCP Finary accessible ne les expose) et les objectifs.
+- Le total du portefeuille et le patrimoine net calculés par JARVIS correspondent aux chiffres du connecteur Finary (`balance_sheet`). Si un compte bancaire courant est ajouté dans Finary, il ne sera pas compté dans JARVIS.
+
 ### Contrat attendu d'un autre backend
 
 Configurez l'URL du backend dans la page **Finary** (adresse de base sans slash final). Le backend doit exposer ces deux routes, avec CORS autorisé pour l'origine de JARVIS :

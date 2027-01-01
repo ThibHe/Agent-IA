@@ -326,47 +326,394 @@ function str(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
 }
 
-// Correspondance entre les catégories Finary et celles de JARVIS.
-function mapCategory(raw: unknown): string {
-  const value = String(raw ?? '').toLowerCase();
-  if (/crypto/.test(value)) return 'crypto';
-  if (/etf|tracker/.test(value)) return 'etf';
-  if (/action|stock|equity/.test(value)) return 'actions';
-  if (/scpi|immobilier|real.?estate|property/.test(value)) return 'immobilier';
-  if (/fonds|fund|private.?equity|pea|assurance|av\b/.test(value)) return 'fonds';
-  if (/obligation|bond/.test(value)) return 'obligations';
-  if (/épargne|epargne|cash|liquid/.test(value)) return 'epargne';
-  if (/mat[eè]re|metal|or\b|gold|commodit/.test(value)) return 'matieres_premieres';
+// Correspondance entre les catégories Finary et celles de JARVIS
+// (actions, etf, crypto, immobilier, scpi, epargne, autres).
+function categoryForAccount(accountType: string): string {
+  if (accountType === 'crypto') return 'crypto';
+  if (accountType === 'real-estate') return 'immobilier';
+  if (accountType === 'saving' || accountType === 'checking') return 'epargne';
   return 'autres';
 }
 
-function mapTransactionType(raw: unknown): string {
-  const value = String(raw ?? '').toLowerCase();
-  if (/dividend/.test(value)) return 'dividend';
-  if (/split/.test(value)) return 'split';
-  if (/fee|frais/.test(value)) return 'fee';
-  if (/withdraw|retrait|sell|vente/.test(value)) return 'withdrawal';
-  if (/buy|achat|purchase/.test(value)) return 'purchase';
-  return 'deposit';
+function looksLikeEtf(name: string, symbol: string): boolean {
+  const haystack = `${name} ${symbol}`;
+  return /\bETF\b|UCITS|MSCI (World|ACWI|EM|Emerging|Europe|USA|Japan|Pacific)|S&P ?500|Nasdaq|Euro Stoxx|STOXX|CAC 40|FTSE|iShares|Lyxor|Xtrackers|Vanguard|SPDR|WisdomTree|Invesco|BNP Paribas Easy|BNPP Easy|Amundi (ETF|Index|MSCI|S&P)/i.test(haystack);
 }
 
-function toISODate(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const match = value.match(/^(\d{4}-\d{2}-\d{2})/);
-  return match ? match[1] : null;
+function liabilityTypeFor(name: string, loanType: string): string {
+  const haystack = `${name} ${loanType}`.toLowerCase();
+  if (/immo|mortgage|habitat|foncier/.test(haystack)) return 'credit_immobilier';
+  if (/conso|auto|voiture|renouvelable|travaux|etudiant|loan/.test(haystack)) return 'credit_conso';
+  return 'autre';
+}
+
+function round6(value: number): number {
+  return Math.round(value * 1_000_000) / 1_000_000;
+}
+
+interface FxTable {
+  /** Taux BCE : 1 EUR = rates[devise]. */
+  rates: Record<string, number>;
+  date: string | null;
+}
+
+async function fetchFx(symbols: string[]): Promise<FxTable> {
+  const list = symbols.filter((code) => code && code !== 'EUR');
+  if (list.length === 0) return { rates: {}, date: null };
+  try {
+    const response = await fetch(`https://api.frankfurter.dev/v1/latest?base=EUR&symbols=${encodeURIComponent(list.join(','))}`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return { rates: {}, date: null };
+    const data = (await response.json()) as { date?: string; rates?: Record<string, number> };
+    return { rates: data.rates ?? {}, date: data.date ?? null };
+  } catch {
+    return { rates: {}, date: null };
+  }
+}
+
+function itemRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+}
+
+function includedById(included: unknown): Map<string, Record<string, unknown>> {
+  const map = new Map<string, Record<string, unknown>>();
+  if (!Array.isArray(included)) return map;
+  for (const entry of included) {
+    const record = itemRecord(entry);
+    if (typeof record.id === 'string') map.set(record.id, record);
+  }
+  return map;
+}
+
+function relationId(item: Record<string, unknown>, name: string): string | null {
+  const relationships = itemRecord(item.relationships);
+  const relation = itemRecord(relationships[name]);
+  const data = itemRecord(relation.data);
+  return typeof data.id === 'string' ? data.id : null;
+}
+
+interface ConvertContext {
+  /** Taux EUR → devise (BCE). */
+  fx: Record<string, number>;
+  /** Repli par compte : valeur EUR / valeur dans la devise du compte. */
+  fallbackFactor: number;
+}
+
+/** Convertit un montant exprimé dans `currency` vers l'euro. */
+function toEur(amount: number, currency: string, ctx: ConvertContext): number {
+  if (currency === 'EUR' || !currency) return amount;
+  const rate = ctx.fx[currency];
+  if (typeof rate === 'number' && rate > 0) return amount / rate;
+  return amount * (ctx.fallbackFactor > 0 ? ctx.fallbackFactor : 1);
+}
+
+interface HoldingOut {
+  id: string;
+  name: string;
+  symbol: string;
+  category: string;
+  quantity: number;
+  avgPrice: number;
+  currentPrice: number;
+  currency: 'EUR';
+  purchaseDate?: string;
+  updatedAt: string;
+}
+
+interface MappedAccount {
+  holdings: HoldingOut[];
+  liabilities: Array<Record<string, unknown>>;
+}
+
+function mapAccountHoldings(
+  account: { id?: unknown; attributes?: Record<string, unknown> },
+  response: Record<string, unknown>,
+  ctx: ConvertContext,
+  nowISO: string,
+): MappedAccount {
+  const attrs = itemRecord(account.attributes);
+  const accountId = typeof account.id === 'string' ? account.id : '';
+  const accountName = str(attrs.name, 'Actif');
+  const accountType = str(attrs.account_type, 'other');
+  const included = includedById(response.included);
+  const items = Array.isArray(response.data) ? response.data : [];
+  const holdings: HoldingOut[] = [];
+  const liabilities: Array<Record<string, unknown>> = [];
+
+  for (const rawItem of items) {
+    const item = itemRecord(rawItem);
+    const itemType = str(item.type);
+    const a = itemRecord(item.attributes);
+    const holdingId = str(a.holding_id) || str(item.id) || `${accountId}-${holdings.length}`;
+    const updatedAt = str(a.updated_at, nowISO);
+    const nativeCurrency = str(a.currency) || str(a.current_value_currency) || str(a.buying_price_currency) || str(attrs.currency, 'EUR');
+    const nativeValue = num(a.current_value);
+    const valueEur = toEur(nativeValue, nativeCurrency, ctx);
+
+    if (itemType === 'loan-holdings' || accountType === 'loan') {
+      const name = str(a.name, accountName);
+      const loanType = str(a.loan_type);
+      const liability: Record<string, unknown> = {
+        id: `finary_${holdingId}`,
+        name,
+        type: liabilityTypeFor(name, loanType),
+        balance: round2(valueEur),
+      };
+      if (a.monthly_repayment !== undefined && a.monthly_repayment !== null) liability.monthlyPayment = round2(toEur(num(a.monthly_repayment), nativeCurrency, ctx));
+      if (a.interest_rate !== undefined && a.interest_rate !== null) liability.rate = num(a.interest_rate);
+      liabilities.push(liability);
+      continue;
+    }
+
+    if (itemType === 'security' || itemType === 'cash') {
+      const quantity = num(a.quantity) || (num(a.current_price) > 0 ? nativeValue / num(a.current_price) : 1);
+      const nativeUnitPrice = num(a.current_price) || (quantity > 0 ? nativeValue / quantity : 0);
+      const nativeAvgPrice = num(a.buying_price) || (quantity > 0 ? num(a.cost_basis) / quantity : 0) || nativeUnitPrice;
+      const name = str(a.name, itemType === 'cash' ? accountName : 'Actif');
+      const symbol = str(a.symbol);
+      const holding: HoldingOut = {
+        id: `finary_${holdingId}`,
+        name,
+        symbol,
+        category: itemType === 'cash' ? 'epargne' : looksLikeEtf(name, symbol) ? 'etf' : 'actions',
+        quantity: round6(quantity),
+        avgPrice: round6(toEur(nativeAvgPrice, nativeCurrency, ctx)),
+        currentPrice: round6(toEur(nativeUnitPrice, nativeCurrency, ctx)),
+        currency: 'EUR',
+        updatedAt,
+      };
+      if (typeof a.purchased_at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(a.purchased_at)) holding.purchaseDate = a.purchased_at.slice(0, 10);
+      holdings.push(holding);
+      continue;
+    }
+
+    const currencyRef = included.get(relationId(item, 'currency') ?? '');
+    const currencyAttrs = itemRecord(currencyRef?.attributes);
+    const scpiRef = included.get(relationId(item, 'scpi') ?? '');
+    const scpiName = str(itemRecord(scpiRef?.attributes).name);
+
+    if (itemType === 'crypto-holdings') {
+      const quantity = num(a.quantity);
+      const currentPriceEur = quantity > 0 ? valueEur / quantity : 0;
+      const boughtEur = num(a.buying_price) > 0 ? toEur(num(a.buying_price), nativeCurrency === 'EUR' ? 'EUR' : nativeCurrency, ctx) : currentPriceEur;
+      holdings.push({
+        id: `finary_${holdingId}`,
+        name: str(currencyAttrs.name, accountName),
+        symbol: str(currencyAttrs.code),
+        category: 'crypto',
+        quantity: round6(quantity),
+        avgPrice: round6(boughtEur),
+        currentPrice: round6(currentPriceEur),
+        currency: 'EUR',
+        updatedAt,
+      });
+      continue;
+    }
+
+    if (itemType === 'fiat-holdings') {
+      const quantity = num(a.quantity) || valueEur;
+      holdings.push({
+        id: `finary_${holdingId}`,
+        name: str(a.name, accountName),
+        symbol: str(currencyAttrs.code),
+        category: categoryForAccount(accountType) === 'autres' ? 'epargne' : categoryForAccount(accountType),
+        quantity: round6(quantity),
+        avgPrice: 1,
+        currentPrice: round6(quantity > 0 ? valueEur / quantity : 1),
+        currency: 'EUR',
+        updatedAt,
+      });
+      continue;
+    }
+
+    if (itemType === 'scpi-holdings') {
+      const shares = num(a.shares) || num(a.quantity);
+      const currentPriceEur = shares > 0 ? valueEur / shares : 0;
+      const boughtEur = num(a.buying_price) > 0 ? toEur(num(a.buying_price), nativeCurrency, ctx) : currentPriceEur;
+      const holding: HoldingOut = {
+        id: `finary_${holdingId}`,
+        name: scpiName || accountName,
+        symbol: '',
+        category: 'scpi',
+        quantity: round6(shares),
+        avgPrice: round6(boughtEur),
+        currentPrice: round6(currentPriceEur),
+        currency: 'EUR',
+        updatedAt,
+      };
+      if (typeof a.purchased_at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(a.purchased_at)) holding.purchaseDate = a.purchased_at.slice(0, 10);
+      holdings.push(holding);
+      continue;
+    }
+
+    // Type inconnu : on conserve la ligne avec les champs disponibles.
+    if (nativeValue > 0 || num(a.quantity) > 0) {
+      const quantity = num(a.quantity) || 1;
+      const holding: HoldingOut = {
+        id: `finary_${holdingId}`,
+        name: str(a.name, accountName),
+        symbol: str(a.symbol),
+        category: categoryForAccount(accountType),
+        quantity: round6(quantity),
+        avgPrice: round6(toEur(num(a.buying_price) || (quantity > 0 ? nativeValue / quantity : 0), nativeCurrency, ctx)),
+        currentPrice: round6(quantity > 0 ? valueEur / quantity : 0),
+        currency: 'EUR',
+        updatedAt,
+      };
+      if (typeof a.purchased_at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(a.purchased_at)) holding.purchaseDate = a.purchased_at.slice(0, 10);
+      holdings.push(holding);
+    }
+  }
+
+  return { holdings, liabilities };
+}
+
+async function fetchAllHoldings(token: string, accountId: string): Promise<Record<string, unknown>> {
+  const limit = 1000;
+  let offset = 0;
+  let combined: Record<string, unknown> = {};
+  for (let page = 0; page < 20; page += 1) {
+    const result = itemRecord(await callTool(token, 'holdings', { account_id: accountId, limit, offset }));
+    const data = Array.isArray(result.data) ? (result.data as unknown[]) : [];
+    if (page === 0) combined = { ...result };
+    else {
+      combined.data = [...(Array.isArray(combined.data) ? (combined.data as unknown[]) : []), ...data];
+      combined.included = [...(Array.isArray(combined.included) ? (combined.included as unknown[]) : []), ...(Array.isArray(result.included) ? (result.included as unknown[]) : [])];
+    }
+    const meta = itemRecord(result.meta);
+    if (!meta.has_more || data.length === 0) break;
+    offset += limit;
+  }
+  return combined;
 }
 
 async function buildSyncPayload(token: string): Promise<Record<string, unknown>> {
   await mcpHandshake(token);
   const tools = await listTools(token);
   const names = new Set(tools.map((tool) => tool.name));
-  const raw: Record<string, unknown> = {};
-  for (const name of ['get_portfolio_overview', 'accounts', 'holdings', 'get_net_worth', 'net_worth', 'transactions']) {
-    if (names.has(name)) raw[name] = await callTool(token, name, {});
+  for (const required of ['get_portfolio_overview', 'accounts', 'holdings', 'get_wealth_history']) {
+    if (!names.has(required)) throw new Error(`Outil MCP Finary manquant : ${required}.`);
   }
+  const nowISO = new Date().toISOString();
+
+  const overview = itemRecord(await callTool(token, 'get_portfolio_overview', { period: 'all' }));
+  const accountsResponse = itemRecord(await callTool(token, 'accounts', {}));
+  const history = itemRecord(await callTool(token, 'get_wealth_history', { period: 'all' }));
+
+  const accounts = Array.isArray(accountsResponse.data) ? (accountsResponse.data as Array<Record<string, unknown>>) : [];
+
+  // Comptes bancaires (checking) non importés : seuls les actifs, crédits et relevés sont conservés.
+  const importable = accounts.filter((account) => {
+    const attrs = itemRecord(account.attributes);
+    const type = str(attrs.account_type);
+    return type !== 'checking';
+  });
+
+  // Devises natives des lignes pour le taux de change BCE.
+  const currencies = new Set<string>();
+  const holdingsByAccount = new Map<string, Record<string, unknown>>();
+  // Cours de change fournis par Finary (prix en USD de 1 unité de devise, dans `included`).
+  const fiatUsdPrice = new Map<string, number>();
+  for (const account of importable) {
+    const attrs = itemRecord(account.attributes);
+    const accountType = str(attrs.account_type);
+    const accountId = str(account.id);
+    if (!accountId) continue;
+    if (accountType === 'loan') continue;
+    const result = await fetchAllHoldings(token, accountId);
+    holdingsByAccount.set(accountId, result);
+    for (const rawItem of Array.isArray(result.data) ? (result.data as unknown[]) : []) {
+      const item = itemRecord(rawItem);
+      const a = itemRecord(item.attributes);
+      const currency = str(a.currency) || str(a.current_value_currency) || str(attrs.currency, 'EUR');
+      if (currency) currencies.add(currency);
+    }
+    for (const rawIncluded of Array.isArray(result.included) ? (result.included as unknown[]) : []) {
+      const inc = itemRecord(rawIncluded);
+      if (str(inc.type) !== 'currencies') continue;
+      const ia = itemRecord(inc.attributes);
+      const code = str(ia.code).toUpperCase();
+      const price = num(ia.current_price);
+      const priceCurrency = str(ia.current_price_currency_code).toUpperCase();
+      if (code && price > 0 && priceCurrency === 'USD' && str(ia.currency_type) === 'fiat') {
+        fiatUsdPrice.set(code, price);
+      }
+    }
+  }
+  const fxTable = await fetchFx([...currencies]);
+  // Finary convertit avec ses propres cours : on les préfère aux taux BCE quand ils existent.
+  const eurUsd = fiatUsdPrice.get('EUR');
+  if (eurUsd && eurUsd > 0) {
+    fxTable.rates.USD = eurUsd;
+    for (const [code, priceInUsd] of fiatUsdPrice) {
+      if (code !== 'EUR' && code !== 'USD' && priceInUsd > 0) fxTable.rates[code] = eurUsd / priceInUsd;
+    }
+  }
+
+  const holdings: HoldingOut[] = [];
+  const liabilities: Array<Record<string, unknown>> = [];
+  for (const account of importable) {
+    const attrs = itemRecord(account.attributes);
+    const accountType = str(attrs.account_type);
+    const accountId = str(account.id);
+    if (!accountId) continue;
+    const accountCurrency = str(attrs.currency, 'EUR');
+    const nativeBalance = num(attrs.balance);
+    const eurBalance = num(attrs.total_owned_value_eur) || toEur(nativeBalance, accountCurrency, { fx: fxTable.rates, fallbackFactor: 1 });
+    const response = accountType === 'loan' ? itemRecord(await fetchAllHoldings(token, accountId)) : holdingsByAccount.get(accountId) ?? {};
+    const ctx: ConvertContext = {
+      fx: fxTable.rates,
+      fallbackFactor: accountCurrency !== 'EUR' && nativeBalance > 0 ? eurBalance / nativeBalance : 1,
+    };
+    const mapped = mapAccountHoldings(account, response, ctx, nowISO);
+    holdings.push(...mapped.holdings);
+    liabilities.push(...mapped.liabilities);
+  }
+
+  // Relevés : historique net Finary (famille), sans invention de points.
+  const family = itemRecord(history.family);
+  const points = Array.isArray(family.points) ? (family.points as Array<Record<string, unknown>>) : [];
+  const snapshots: Array<Record<string, unknown>> = [];
+  const seenDates = new Set<string>();
+  for (const point of points) {
+    const at = str(point.at);
+    const date = at.slice(0, 10);
+    const value = num(point.value);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || seenDates.has(date) || value <= 0) continue;
+    seenDates.add(date);
+    snapshots.push({
+      id: `finary_snap_${date}`,
+      date,
+      netWorth: round2(value),
+      portfolioValue: null,
+      invested: null,
+      note: 'Finary',
+      source: 'import',
+    });
+  }
+  snapshots.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+
+  const balanceSheet = itemRecord(overview.balance_sheet);
+  store.lastSyncAt = nowISO;
+  store.lastError = null;
+  saveStore(store);
   return {
-    tools: tools.map((tool) => ({ name: tool.name, inputSchema: tool.inputSchema })),
-    raw,
+    syncedAt: nowISO,
+    holdings,
+    liabilities,
+    transactions: [],
+    snapshots,
+    finary: {
+      currency: str(itemRecord(overview.view).currency, 'EUR'),
+      grossAssets: num(balanceSheet.owned_gross_assets_effective) || null,
+      liabilities: num(balanceSheet.owned_liabilities_effective) || null,
+      netWorth: num(balanceSheet.owned_net_worth_effective) || null,
+      fxDate: fxTable.date,
+      fxMissing: [...currencies].filter((code) => code !== 'EUR' && !(code in fxTable.rates)),
+      accountsImported: importable.filter((account) => str(itemRecord(account.attributes).account_type) !== 'loan').length,
+      accountsSkipped: accounts.length - importable.length,
+    },
   };
 }
 
