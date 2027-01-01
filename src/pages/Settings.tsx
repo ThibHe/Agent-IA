@@ -349,8 +349,8 @@ export default function Settings() {
   const handleSavePin = async (event: FormEvent) => {
     event.preventDefault();
     const pin = pinDraft.trim();
-    if (!/^\d{4,8}$/.test(pin)) {
-      setPinError('Choisissez un code de 4 à 8 chiffres.');
+    if (pin.length < 4 || pin.length > 64) {
+      setPinError('Choisissez un code de 4 à 64 caractères.');
       return;
     }
     setPinError('');
@@ -380,7 +380,6 @@ export default function Settings() {
 
   const handleStartPresentation = () => {
     enablePresentation();
-    toast('Mode présentation activé : lecture seule. Aucune modification n’est possible.', 'info');
     navigate('/');
   };
 
@@ -594,7 +593,7 @@ export default function Settings() {
                   key={section.id}
                   type="button"
                   onClick={() => scrollToSection(section.id)}
-                  className={clsx('nav-item w-full py-2 text-[13px]', activeSection === section.id && 'nav-item-active')}
+                  className={clsx('nav-item w-full justify-start text-left py-2 text-[13px] leading-snug', activeSection === section.id && 'nav-item-active')}
                 >
                   <Icon size={16} strokeWidth={1.8} className="shrink-0" aria-hidden="true" />
                   {section.label}
@@ -676,39 +675,52 @@ export default function Settings() {
             <div className="space-y-5">
               <div>
                 <p className="label">Couleur d’accentuation</p>
-                <p className="mb-3 text-[11px] leading-relaxed text-muted">Le thème Cramoisi est appliqué par défaut. Choisissez Rubis comme couleur secondaire si vous préférez.</p>
+                <p className="mb-3 text-[11px] leading-relaxed text-muted">Le thème Cramoisi est appliqué par défaut. Choisissez une couleur personnalisée pour l’accentuer : elle s’applique immédiatement à toute l’interface.</p>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  {(Object.keys(ACCENTS) as AccentId[]).map((accentId) => {
-                    const accent = ACCENTS[accentId];
-                    const selected = settings.accent === accentId;
-                    return (
-                      <button
-                        key={accentId}
-                        type="button"
-                        onClick={() => {
-                          updateSettings({ accent: accentId });
-                          toast(`Thème « ${accent.label} » appliqué.`, 'success');
-                        }}
-                        aria-pressed={selected}
-                        className={clsx(
-                          'flex items-center gap-3 rounded-xl border p-3 text-left transition-all focus-visible:ring-2 focus-visible:ring-accent/50',
-                          selected ? 'border-accent/60 bg-accent/[0.08] shadow-glow-sm' : 'border-border bg-white/[0.02] hover:border-accent/35',
-                        )}
-                      >
-                        <span
-                          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10"
-                          style={{ background: `linear-gradient(135deg, rgb(${accent.dark}) 0%, rgb(${accent.accent}) 55%, rgb(${accent.bright}) 100%)` }}
-                          aria-hidden="true"
-                        >
-                          {selected && <Check size={15} className="text-white" />}
-                        </span>
-                        <span className="min-w-0">
-                          <span className="block truncate text-[13px] font-medium text-ink">{accent.label}</span>
-                          <span className="mt-0.5 block font-mono text-[10px] text-muted">#{accent.accent.split(' ').map((part) => Number(part).toString(16).padStart(2, '0')).join('').toUpperCase()}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateSettings({ accent: 'cramoisi' });
+                      toast('Thème « Cramoisi » appliqué.', 'success');
+                    }}
+                    aria-pressed={settings.accent === 'cramoisi'}
+                    className={clsx(
+                      'flex items-center gap-3 rounded-xl border p-3 text-left transition-all focus-visible:ring-2 focus-visible:ring-accent/50',
+                      settings.accent === 'cramoisi' ? 'border-accent/60 bg-accent/[0.08] shadow-glow-sm' : 'border-border bg-white/[0.02] hover:border-accent/35',
+                    )}
+                  >
+                    <span
+                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10"
+                      style={{ background: `linear-gradient(135deg, rgb(${ACCENTS.cramoisi.dark}) 0%, rgb(${ACCENTS.cramoisi.accent}) 55%, rgb(${ACCENTS.cramoisi.bright}) 100%)` }}
+                      aria-hidden="true"
+                    >
+                      {settings.accent === 'cramoisi' && <Check size={15} className="text-white" />}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block truncate text-[13px] font-medium text-ink">{ACCENTS.cramoisi.label}</span>
+                      <span className="mt-0.5 block font-mono text-[10px] text-muted">#B91C1C</span>
+                    </span>
+                  </button>
+                  <label
+                    className={clsx(
+                      'flex cursor-pointer items-center gap-3 rounded-xl border p-3 text-left transition-all focus-within:ring-2 focus-within:ring-accent/50',
+                      settings.accent === 'custom' ? 'border-accent/60 bg-accent/[0.08] shadow-glow-sm' : 'border-border bg-white/[0.02] hover:border-accent/35',
+                    )}
+                  >
+                    <input
+                      type="color"
+                      value={settings.customAccent}
+                      onChange={(event) => updateSettings({ accent: 'custom', customAccent: event.target.value })}
+                      className="h-9 w-9 shrink-0 cursor-pointer rounded-full border border-white/10 bg-transparent p-0"
+                      aria-label="Choisir une couleur personnalisée"
+                    />
+                    <span className="min-w-0">
+                      <span className="block truncate text-[13px] font-medium text-ink">Couleur personnalisée</span>
+                      <span className="mt-0.5 block font-mono text-[10px] text-muted">
+                        {settings.accent === 'custom' ? settings.customAccent.toUpperCase() : 'Choisir une couleur…'}
+                      </span>
+                    </span>
+                  </label>
                 </div>
               </div>
 
@@ -752,7 +764,7 @@ export default function Settings() {
             id="presentation"
             icon={Lock}
             title="Sécurité & mode présentation"
-            description="Protégez la modification des données et présentez votre profil en lecture seule. Le code de sortie est stocké sous forme hachée dans ce navigateur."
+            description="Par défaut, l’application s’ouvre en mode présentation et ne montre votre espace complet qu’après saisie du code. Le code est stocké sous forme hachée dans ce navigateur."
           >
             <div className="space-y-4">
               <div className="rounded-xl border border-border/70 bg-white/[0.025] p-4">
@@ -763,17 +775,16 @@ export default function Settings() {
                 <form onSubmit={(event) => void handleSavePin(event)} className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end" noValidate>
                   <div className="flex-1">
                     <label htmlFor="settings-pin" className="label">
-                      {hasPin ? 'Nouveau code (4 à 8 chiffres)' : 'Code de sortie (4 à 8 chiffres)'}
+                      {hasPin ? 'Nouveau code (4 à 64 caractères)' : 'Code de sortie (4 à 64 caractères)'}
                     </label>
                     <input
                       id="settings-pin"
                       type="password"
-                      inputMode="numeric"
                       autoComplete="new-password"
-                      className="input max-w-xs font-mono tracking-[0.3em]"
+                      className="input max-w-xs font-mono tracking-[0.15em]"
                       value={pinDraft}
-                      onChange={(event) => setPinDraft(event.target.value.replace(/\D/g, '').slice(0, 8))}
-                      placeholder="••••"
+                      onChange={(event) => setPinDraft(event.target.value.slice(0, 64))}
+                      placeholder="Code"
                     />
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -794,7 +805,7 @@ export default function Settings() {
                   </p>
                 )}
                 <p className="mt-2 text-[11px] leading-relaxed text-muted">
-                  Ce code demande la sortie du mode présentation sur cet appareil. Il ne protège pas les données si quelqu’un ouvre les outils du navigateur : pour une vraie sécurité, une authentification côté serveur est nécessaire.
+                  Dès qu’un code est défini, chaque nouvelle session (nouvel onglet ou navigateur rouvert) démarre en mode présentation : seul ce code déverrouille votre espace pour la session en cours. Il ne protège pas les données si quelqu’un ouvre les outils du navigateur : pour une vraie sécurité, une authentification côté serveur est nécessaire.
                 </p>
               </div>
 
@@ -802,7 +813,7 @@ export default function Settings() {
                 <div>
                   <p className="text-[13px] font-medium text-ink">Mode présentation</p>
                   <p className="mt-1 max-w-xl text-[11px] leading-relaxed text-muted">
-                    Passe l’application en lecture seule : plus aucune modification n’est enregistrée (données, réglages, agenda, documents, chat) et la synchronisation Finary ne s’exécute plus. Utile pour montrer votre profil. La sortie demande le code si vous en avez défini un.
+                    Verrouille immédiatement votre espace et l’affiche en lecture seule : plus aucune modification n’est enregistrée et la synchronisation Finary ne s’exécute plus. Définissez d’abord un code si ce n’est pas déjà fait.
                   </p>
                 </div>
                 <button type="button" className="btn-secondary shrink-0 !py-2 !text-xs" onClick={handleStartPresentation} disabled={presentation}>

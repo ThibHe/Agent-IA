@@ -61,7 +61,6 @@ function SidebarContent({
             <LogoMark className="h-10 w-10 shrink-0" />
             <div className="min-w-0 flex-1">
               <p className="truncate text-base font-semibold tracking-wide text-ink">{settings.assistantName}</p>
-              <p className="truncate text-[10px] font-medium uppercase tracking-[0.2em] text-muted/70">Centre de contrôle</p>
             </div>
           </>
         )}

@@ -15,6 +15,7 @@ import {
   AI_MODES,
   ASSET_CATEGORIES,
   DEFAULT_ACCENT,
+  DEFAULT_CUSTOM_ACCENT,
   DEFAULT_SETTINGS,
   DEFAULT_WIDGETS,
   LIABILITY_TYPE_META,
@@ -73,23 +74,45 @@ export const EMPTY_FINANCE: FinanceData = {
   demoMode: false,
 };
 
-const PRESENTATION_KEY = 'jarvis.presentation.v1';
+const UNLOCK_KEY = 'jarvis.unlocked.v1';
 
-function readPresentation(): boolean {
+function readUnlocked(): boolean {
   try {
-    return window.sessionStorage.getItem(PRESENTATION_KEY) === '1';
+    return window.sessionStorage.getItem(UNLOCK_KEY) === '1';
   } catch {
     return false;
   }
 }
 
-function writePresentation(value: boolean): void {
+function writeUnlocked(value: boolean): void {
   try {
-    if (value) window.sessionStorage.setItem(PRESENTATION_KEY, '1');
-    else window.sessionStorage.removeItem(PRESENTATION_KEY);
+    if (value) window.sessionStorage.setItem(UNLOCK_KEY, '1');
+    else window.sessionStorage.removeItem(UNLOCK_KEY);
   } catch {
-    // sessionStorage indisponible : le mode reste actif tant que l'onglet est ouvert.
+    // sessionStorage indisponible : le déverrouillage vaut pour la page affichée.
   }
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  return [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
+}
+
+function mixRgb(base: [number, number, number], target: [number, number, number], weight: number): string {
+  const mixed = base.map((channel, index) => Math.round(channel + (target[index] - channel) * weight));
+  return `${mixed[0]} ${mixed[1]} ${mixed[2]}`;
+}
+
+function accentPalette(settings: Pick<Settings, 'accent' | 'customAccent'>): { accent: string; bright: string; dark: string } {
+  if (settings.accent === 'custom') {
+    const hex = /^#[0-9a-fA-F]{6}$/.test(settings.customAccent) ? settings.customAccent : DEFAULT_CUSTOM_ACCENT;
+    const rgb = hexToRgb(hex);
+    return {
+      accent: `${rgb[0]} ${rgb[1]} ${rgb[2]}`,
+      bright: mixRgb(rgb, [255, 255, 255], 0.22),
+      dark: mixRgb(rgb, [0, 0, 0], 0.35),
+    };
+  }
+  return ACCENTS.cramoisi;
 }
 
 async function hashPin(pin: string, salt: string): Promise<string> {
@@ -150,7 +173,8 @@ function mergeSettings(raw: unknown): Settings {
     };
   });
 
-  const accent: AccentId = typeof r.accent === 'string' && r.accent in ACCENTS ? (r.accent as AccentId) : DEFAULT_ACCENT;
+  const accent: AccentId = r.accent === 'cramoisi' || r.accent === 'custom' ? r.accent : DEFAULT_ACCENT;
+  const customAccent = typeof r.customAccent === 'string' && /^#[0-9a-fA-F]{6}$/.test(r.customAccent) ? r.customAccent : DEFAULT_CUSTOM_ACCENT;
   const baseUrl = typeof aiRaw.baseUrl === 'string' ? aiRaw.baseUrl : '';
   const model = typeof aiRaw.model === 'string' ? aiRaw.model : '';
   const allowedStatuses: AiStatus[] = ['not_configured', 'unverified', 'connected', 'error'];
@@ -161,6 +185,7 @@ function mergeSettings(raw: unknown): Settings {
     assistantName: typeof r.assistantName === 'string' && r.assistantName.trim() ? r.assistantName.trim().slice(0, 40) : DEFAULT_SETTINGS.assistantName,
     tagline: typeof r.tagline === 'string' && r.tagline.trim() ? r.tagline.trim().slice(0, 120) : DEFAULT_SETTINGS.tagline,
     accent,
+    customAccent,
     density: r.density === 'compact' ? 'compact' : 'comfortable',
     reduceMotion: r.reduceMotion === true,
     ai: {
@@ -498,14 +523,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [chat, setChat] = usePersistentState<ChatState>(STORAGE_KEYS.chat, loadChat);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const remindedRef = useRef<Set<string>>(new Set(asArray<unknown>(readJSON<unknown>(STORAGE_KEYS.reminded)).filter((id): id is string => typeof id === 'string')));
-  const [presentation, setPresentation] = useState<boolean>(readPresentation);
+  const [unlocked, setUnlocked] = useState<boolean>(readUnlocked);
+  const hasPin = Boolean(settings.security.pinHash);
+  // Par défaut, l'espace est verrouillé dès qu'un code existe : seul le code ouvre l'espace complet.
+  const presentation = hasPin && !unlocked;
   const presentationRef = useRef(presentation);
   const financeRef = useRef(finance);
   const settingsRef = useRef(settings);
 
   useEffect(() => {
     presentationRef.current = presentation;
-    writePresentation(presentation);
   }, [presentation]);
 
   useEffect(() => {
@@ -518,7 +545,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   // Apparence : variables CSS, réduction des animations, titre de l'onglet.
   useEffect(() => {
-    const accent = ACCENTS[settings.accent] ?? ACCENTS[DEFAULT_ACCENT];
+    const accent = accentPalette(settings);
     const root = document.documentElement;
     root.style.setProperty('--accent', accent.accent);
     root.style.setProperty('--accent-bright', accent.bright);
@@ -526,7 +553,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     root.dataset.reduceMotion = settings.reduceMotion ? 'true' : 'false';
     root.dataset.density = settings.density;
     document.title = `${settings.assistantName} — ${settings.tagline}`;
-  }, [settings.accent, settings.reduceMotion, settings.density, settings.assistantName, settings.tagline]);
+  }, [settings.accent, settings.customAccent, settings.reduceMotion, settings.density, settings.assistantName, settings.tagline]);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((previous) => previous.filter((item) => item.id !== id));
@@ -572,19 +599,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const enablePresentation = useCallback(() => {
-    setPresentation(true);
-  }, []);
+    if (!settingsRef.current.security.pinHash) {
+      toast('Définissez d’abord un code dans Sécurité & mode présentation.', 'info');
+      return;
+    }
+    setUnlocked(false);
+    writeUnlocked(false);
+  }, [toast]);
 
   const exitPresentation = useCallback(async (pin: string): Promise<boolean> => {
     const { pinHash, pinSalt } = settingsRef.current.security;
     if (!pinHash || !pinSalt) {
-      setPresentation(false);
+      setUnlocked(true);
+      writeUnlocked(true);
       return true;
     }
     try {
       const hash = await hashPin(pin.trim(), pinSalt);
       if (hash !== pinHash) return false;
-      setPresentation(false);
+      setUnlocked(true);
+      writeUnlocked(true);
       return true;
     } catch {
       return false;
@@ -594,6 +628,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setSecurityPin = useCallback(
     async (pin: string | null): Promise<void> => {
       if (blocked()) return;
+      // L'utilisateur qui vient de définir ou retirer le code reste dans son espace.
+      setUnlocked(true);
+      writeUnlocked(true);
       if (!pin) {
         setSettings((previous) => ({ ...previous, security: { pinHash: null, pinSalt: null } }));
         return;
@@ -1081,7 +1118,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       updateSettings,
       updateAi,
       presentation,
-      hasPin: Boolean(settings.security.pinHash),
+      hasPin,
       enablePresentation,
       exitPresentation,
       setSecurityPin,

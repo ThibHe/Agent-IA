@@ -274,14 +274,14 @@ export interface Automation {
 // Paramètres
 // ---------------------------------------------------------------------------
 
-export type AccentId = 'cramoisi' | 'rubis';
+export type AccentId = 'cramoisi' | 'custom';
 
-export const ACCENTS: Record<AccentId, { label: string; accent: string; bright: string; dark: string }> = {
-  cramoisi: { label: 'Cramoisi', accent: '185 28 28', bright: '239 68 68', dark: '127 29 29' },
-  rubis: { label: 'Rubis', accent: '190 18 60', bright: '251 113 133', dark: '136 19 55' },
+export const ACCENTS: Record<'cramoisi', { label: string; accent: string; bright: string; dark: string }> = {
+  cramoisi: { label: 'Cramoisi (par défaut)', accent: '185 28 28', bright: '239 68 68', dark: '127 29 29' },
 };
 
 export const DEFAULT_ACCENT: AccentId = 'cramoisi';
+export const DEFAULT_CUSTOM_ACCENT = '#e11d48';
 
 export type WidgetId = 'appointments' | 'tasks' | 'emails' | 'news' | 'automations';
 
@@ -311,6 +311,8 @@ export interface Settings {
   assistantName: string;
   tagline: string;
   accent: AccentId;
+  /** Couleur personnalisée (hex) utilisée quand accent vaut 'custom'. */
+  customAccent: string;
   density: 'comfortable' | 'compact';
   reduceMotion: boolean;
   ai: AiSettings;
@@ -343,6 +345,7 @@ export const DEFAULT_SETTINGS: Settings = {
   assistantName: 'Assistant',
   tagline: 'Votre centre de contrôle personnel.',
   accent: DEFAULT_ACCENT,
+  customAccent: DEFAULT_CUSTOM_ACCENT,
   density: 'comfortable',
   reduceMotion: false,
   ai: {

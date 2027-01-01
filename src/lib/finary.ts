@@ -190,6 +190,12 @@ export async function fetchFinaryStatus(backendUrl: string): Promise<FinaryConne
   };
 }
 
+export async function disconnectFinary(backendUrl: string): Promise<void> {
+  const base = normalizeBackendUrl(backendUrl);
+  if (!base) return;
+  await requestJson(`${base}/api/finary/disconnect`, { method: 'POST', body: '{}' });
+}
+
 export interface FinarySyncResult {
   finance: FinanceData;
   connection: FinaryConnection;

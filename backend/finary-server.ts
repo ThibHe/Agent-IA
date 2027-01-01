@@ -469,7 +469,8 @@ function mapAccountHoldings(
     if (itemType === 'security' || itemType === 'cash') {
       const quantity = num(a.quantity) || (num(a.current_price) > 0 ? nativeValue / num(a.current_price) : 1);
       const nativeUnitPrice = num(a.current_price) || (quantity > 0 ? nativeValue / quantity : 0);
-      const nativeAvgPrice = num(a.buying_price) || (quantity > 0 ? num(a.cost_basis) / quantity : 0) || nativeUnitPrice;
+      // Le coût de revient Finary (cost_basis) sert de référence au capital investi ; à défaut, prix d'achat puis cours actuel.
+      const nativeAvgPrice = (quantity > 0 && num(a.cost_basis) > 0 ? num(a.cost_basis) / quantity : 0) || num(a.buying_price) || nativeUnitPrice;
       const name = str(a.name, itemType === 'cash' ? accountName : 'Actif');
       const symbol = str(a.symbol);
       const holding: HoldingOut = {

@@ -6,14 +6,11 @@ import {
   ArrowLeftRight,
   ArrowUp,
   ArrowUpDown,
+  ChevronRight,
   History,
   Info,
-  Pencil,
-  Plus,
   RotateCcw,
-  Scissors,
   Search,
-  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
@@ -416,6 +413,122 @@ function SortHeader({
 }
 
 // ---------------------------------------------------------------------------
+// Fiche d'analyse d'un actif
+// ---------------------------------------------------------------------------
+
+function HoldingAnalysisModal({
+  holding,
+  totalValue,
+  onClose,
+}: {
+  holding: Holding | null;
+  totalValue: number;
+  onClose: () => void;
+}) {
+  if (!holding) return null;
+  const meta = CATEGORY_META[holding.category];
+  const value = holdingValue(holding);
+  const cost = holdingCost(holding);
+  const gain = holdingGain(holding);
+  const performance = holdingPerformance(holding);
+  const allocation = totalValue > 0 ? (value / totalValue) * 100 : null;
+  const annualized = (() => {
+    if (!holding.purchaseDate || cost <= 0 || value <= 0) return null;
+    const start = new Date(`${holding.purchaseDate}T00:00:00`);
+    if (Number.isNaN(start.getTime())) return null;
+    const days = (Date.now() - start.getTime()) / 86_400_000;
+    if (days < 30) return null;
+    return (Math.pow(value / cost, 365 / days) - 1) * 100;
+  })();
+  const gainTone = gain > 0 ? 'text-positive' : gain < 0 ? 'text-negative' : 'text-ink';
+  const perfTone = performance === null ? 'text-ink' : performance > 0 ? 'text-positive' : performance < 0 ? 'text-negative' : 'text-ink';
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Analyse — ${holding.name}`}
+      description={`${holding.symbol || 'Sans symbole'} · ${meta.label} · Cours au ${formatDate(holding.updatedAt.slice(0, 10), 'medium')}`}
+      size="lg"
+    >
+      <div className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="card-flat p-4">
+            <p className="section-kicker">Valeur actuelle</p>
+            <p className="tabular mt-2 text-xl font-semibold tracking-tight text-ink">{formatCurrency(value)}</p>
+            <p className="mt-1.5 text-[11px] text-muted">
+              {formatQuantity(holding.quantity)} × {formatCurrency(holding.currentPrice)}
+            </p>
+          </div>
+          <div className="card-flat p-4">
+            <p className="section-kicker">Coût de revient</p>
+            <p className="tabular mt-2 text-xl font-semibold tracking-tight text-ink">{formatCurrency(cost)}</p>
+            <p className="mt-1.5 text-[11px] text-muted">
+              {formatQuantity(holding.quantity)} × {formatCurrency(holding.avgPrice)} (prix moyen d’acquisition)
+            </p>
+          </div>
+          <div className="card-flat p-4">
+            <p className="section-kicker">Plus-value latente</p>
+            <p className={clsx('tabular mt-2 text-xl font-semibold tracking-tight', gainTone)}>{formatSignedCurrency(gain)}</p>
+            <p className={clsx('tabular mt-1.5 text-[11px] font-medium', gainTone)}>{formatPercent(performance)}</p>
+          </div>
+          <div className="card-flat p-4">
+            <p className="section-kicker">
+              Rendement annualisé <span className="normal-case tracking-normal text-muted/70">(estimation)</span>
+            </p>
+            <p className={clsx('tabular mt-2 text-xl font-semibold tracking-tight', annualized === null ? 'text-muted' : annualized > 0 ? 'text-positive' : 'text-negative')}>
+              {annualized !== null ? formatPercent(annualized) : '—'}
+            </p>
+            <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+              {annualized !== null
+                ? `Depuis le ${formatDate(holding.purchaseDate as string, 'medium')}, sans tenir compte des versements intermédiaires ni des dividendes.`
+                : holding.purchaseDate
+                  ? 'Historique trop court (moins de 30 jours) ou coût nul : non calculable.'
+                  : 'Date d’acquisition non renseignée : non calculable.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-border/70 bg-white/[0.025] p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[13px] font-medium text-ink">Poids dans le portefeuille</p>
+            <p className="tabular text-[13px] font-semibold text-ink">
+              {allocation === null ? '—' : formatPercent(allocation, { signed: false, decimals: 1 })}
+            </p>
+          </div>
+          <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-white/[0.07]" aria-hidden="true">
+            <div className="h-full rounded-full bg-accent-gradient" style={{ width: `${Math.max(0, Math.min(100, allocation ?? 0))}%` }} />
+          </div>
+          <div className="mt-3 grid gap-x-6 gap-y-1.5 text-[11px] text-muted sm:grid-cols-2">
+            <p className="flex justify-between gap-3">
+              <span>Quantité détenue</span>
+              <span className="tabular text-ink">{formatQuantity(holding.quantity)}</span>
+            </p>
+            <p className="flex justify-between gap-3">
+              <span>Prix moyen d’achat</span>
+              <span className="tabular text-ink">{formatCurrency(holding.avgPrice)}</span>
+            </p>
+            <p className="flex justify-between gap-3">
+              <span>Cours actuel</span>
+              <span className="tabular text-ink">{formatCurrency(holding.currentPrice)}</span>
+            </p>
+            <p className="flex justify-between gap-3">
+              <span>Date d’acquisition</span>
+              <span className="tabular text-ink">{holding.purchaseDate ? formatDate(holding.purchaseDate, 'medium') : '—'}</span>
+            </p>
+          </div>
+        </div>
+
+        <p className="flex items-start gap-2 rounded-xl border border-border/70 bg-white/[0.02] px-3.5 py-3 text-[11px] leading-relaxed text-muted">
+          <Info size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+          Analyse calculée hors dividendes et hors frais. Le coût de revient provient du cost basis Finary lorsqu’il est disponible ; la performance est la plus-value rapportée au coût de revient.
+        </p>
+      </div>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Page Investissements
 // ---------------------------------------------------------------------------
 
@@ -429,6 +542,7 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
   const [editingHolding, setEditingHolding] = useState<Holding | null>(null);
   const [splitModalOpen, setSplitModalOpen] = useState(false);
   const [deleteHolding, setDeleteHolding] = useState<Holding | null>(null);
+  const [analysisHolding, setAnalysisHolding] = useState<Holding | null>(null);
 
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | AssetCategory>('all');
@@ -589,43 +703,14 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
     { id: 'history', label: 'Historique & performance', icon: History },
   ];
 
-  const headerActions = (
-    <>
-      <button
-        type="button"
-        className="btn-secondary"
-        onClick={() => setSplitModalOpen(true)}
-        disabled={finance.holdings.length === 0}
-        title={finance.holdings.length === 0 ? 'Ajoutez d’abord un actif' : 'Ajuster un actif après un split'}
-      >
-        <Scissors size={16} aria-hidden="true" />
-        Split
-      </button>
-      <button
-        type="button"
-        className="btn-primary"
-        onClick={() => {
-          setEditingHolding(null);
-          setAssetModalOpen(true);
-        }}
-      >
-        <Plus size={16} aria-hidden="true" />
-        Ajouter un actif
-      </button>
-    </>
-  );
-
   return (
     <div className={embedded ? 'space-y-8' : 'space-y-8 sm:space-y-10'}>
-      {embedded ? (
-        <div className="flex flex-wrap items-center justify-end gap-2.5">{headerActions}</div>
-      ) : (
+      {!embedded && (
         <PageHeader
           eyebrow="Portefeuille"
           icon={TrendingUp}
           title="Investissements"
-          subtitle="Positions, plus-values et méthodes de performance. Les cours sont ceux que vous saisissez (ou qu’une synchronisation autorisée fournit) : aucun cours n’est inventé."
-          actions={headerActions}
+          subtitle="Positions, plus-values et analyse par actif, en lecture seule. Les cours proviennent de la synchronisation Finary : aucun cours n’est inventé."
         />
       )}
 
@@ -637,23 +722,23 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
           <p className="mt-1 text-xs text-muted">{finance.holdings.length} actif{finance.holdings.length > 1 ? 's' : ''} au portefeuille.</p>
         </div>
         <div className="card p-4 sm:p-5">
-          <p className="section-kicker">Capital investi</p>
+          <p className="section-kicker">Coût de revient</p>
           <p className="tabular mt-2.5 text-2xl font-semibold tracking-tight text-ink">{formatCurrency(stats.invested)}</p>
-          <p className="mt-1 text-xs text-muted">Quantité × prix moyen d’achat.</p>
+          <p className="mt-1 text-xs text-muted">Quantité × prix moyen d’acquisition (cost basis Finary).</p>
         </div>
         <div className="card p-4 sm:p-5">
           <p className="section-kicker">Plus-value latente</p>
           <p className={clsx('tabular mt-2.5 text-2xl font-semibold tracking-tight', stats.gain > 0 ? 'text-positive' : stats.gain < 0 ? 'text-negative' : 'text-ink')}>
             {formatSignedCurrency(stats.gain)}
           </p>
-          <p className="mt-1 text-xs text-muted">Valeur actuelle − capital investi.</p>
+          <p className="mt-1 text-xs text-muted">Valeur actuelle − coût de revient.</p>
         </div>
         <div className="card p-4 sm:p-5">
           <p className="section-kicker">Performance</p>
           <p className={clsx('tabular mt-2.5 text-2xl font-semibold tracking-tight', stats.performance === null ? 'text-ink' : stats.performance > 0 ? 'text-positive' : stats.performance < 0 ? 'text-negative' : 'text-ink')}>
             {formatPercent(stats.performance)}
           </p>
-          <p className="mt-1 text-xs text-muted">Plus-value ÷ capital investi, hors dividendes et frais.</p>
+          <p className="mt-1 text-xs text-muted">Plus-value ÷ coût de revient, hors dividendes et frais.</p>
         </div>
       </section>
 
@@ -699,7 +784,7 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
                   <label htmlFor="assets-category" className="sr-only">
                     Filtrer par catégorie
                   </label>
-                  <select id="assets-category" className="input !py-2 !text-[13px] sm:w-44" value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value as 'all' | AssetCategory)}>
+                  <select id="assets-category" className="input !py-2 !text-[13px] min-w-[220px] sm:w-auto" value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value as 'all' | AssetCategory)}>
                     <option value="all">Toutes les catégories</option>
                     {ASSET_CATEGORIES.map((item) => (
                       <option key={item} value={item}>
@@ -722,17 +807,11 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
             <EmptyState
               icon={TrendingUp}
               title="Aucun actif saisi"
-              description="Ajoutez vos actions, ETF, cryptomonnaies, SCPI, immobilier ou autres actifs. Chaque ligne du tableau est calculée à partir de vos saisies."
+              description="Les actions, ETF, cryptomonnaies, SCPI, immobilier et autres actifs synchronisés depuis Finary apparaîtront ici, avec une fiche d’analyse par ligne."
               action={
-                <>
-                  <button type="button" className="btn-primary" onClick={() => { setEditingHolding(null); setAssetModalOpen(true); }}>
-                    <Plus size={16} aria-hidden="true" />
-                    Ajouter un actif
-                  </button>
-                  <Link to="/patrimoine" className="btn-secondary">
-                    Voir le patrimoine
-                  </Link>
-                </>
+                <Link to="/patrimoine" className="btn-secondary">
+                  Voir le patrimoine
+                </Link>
               }
             />
           ) : rows.length === 0 ? (
@@ -763,7 +842,7 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
                       <SortHeader label="Plus-value (€)" sortKey="gain" sort={sort} onSort={toggleSort} align="right" />
                       <SortHeader label="Performance (%)" sortKey="performance" sort={sort} onSort={toggleSort} align="right" />
                       <SortHeader label="Répartition" sortKey="allocation" sort={sort} onSort={toggleSort} />
-                      <th className="!text-right">Actions</th>
+                      <th className="!text-right">Analyse</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -802,24 +881,15 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
                             </div>
                           </td>
                           <td>
-                            <div className="flex items-center justify-end gap-0.5">
+                            <div className="flex items-center justify-end">
                               <button
                                 type="button"
                                 className="btn-icon h-8 w-8"
-                                aria-label={`Modifier ${holding.name}`}
-                                title="Modifier"
-                                onClick={() => {
-                                  setEditingHolding(holding);
-                                  setAssetModalOpen(true);
-                                }}
+                                aria-label={`Voir l’analyse de ${holding.name}`}
+                                title="Fiche d’analyse"
+                                onClick={() => setAnalysisHolding(holding)}
                               >
-                                <Pencil size={15} aria-hidden="true" />
-                              </button>
-                              <button type="button" className="btn-icon h-8 w-8" aria-label={`Appliquer un split à ${holding.name}`} title="Split" onClick={() => setSplitModalOpen(true)}>
-                                <Scissors size={15} aria-hidden="true" />
-                              </button>
-                              <button type="button" className="btn-icon h-8 w-8 hover:text-negative" aria-label={`Supprimer ${holding.name}`} title="Supprimer" onClick={() => setDeleteHolding(holding)}>
-                                <Trash2 size={15} aria-hidden="true" />
+                                <ChevronRight size={16} aria-hidden="true" />
                               </button>
                             </div>
                           </td>
@@ -847,7 +917,7 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
                 </table>
               </div>
               <p className="border-t border-border/60 px-4 py-3 text-[11px] leading-relaxed text-muted/75 sm:px-5">
-                {rows.length} ligne{rows.length > 1 ? 's' : ''} affichée{rows.length > 1 ? 's' : ''} sur {finance.holdings.length}. Les performances sont calculées hors dividendes et hors frais. Les splits enregistrés via l’outil « Split » ajustent la quantité et le prix moyen.
+                {rows.length} ligne{rows.length > 1 ? 's' : ''} affichée{rows.length > 1 ? 's' : ''} sur {finance.holdings.length}. Cliquez sur une ligne pour ouvrir sa fiche d’analyse. Les performances sont calculées hors dividendes et hors frais.
               </p>
             </>
           )}
@@ -863,23 +933,11 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
             period={period}
             onPeriodChange={setPeriod}
             emptyTitle="Pas encore d’historique de portefeuille"
-            emptyDescription="Enregistrez une valorisation du jour depuis Patrimoine. Pour une courbe mensuelle, ajoutez un relevé au premier jour de chaque mois."
-            emptyAction={
-              <Link to="/patrimoine" className="btn-secondary !py-2 !text-xs">
-                Gérer les relevés
-              </Link>
-            }
+            emptyDescription="Synchronisez Finary (ou chargez la démonstration) pour créer un historique de valorisation du portefeuille."
           />
 
-          <InfoBanner
-            tone="info"
-            action={
-              <Link to="/patrimoine" className="btn-secondary !py-1.5 !px-3 !text-xs">
-                Gérer les relevés
-              </Link>
-            }
-          >
-            Les courbes et la performance pondérée s’appuient sur les relevés enregistrés dans la Vue d’ensemble (idéalement au premier jour de chaque mois). Aucune valeur historique n’est inventée.
+          <InfoBanner tone="info">
+            Les courbes et la performance pondérée s’appuient sur les relevés de valorisation synchronisés. Aucune valeur historique n’est inventée.
           </InfoBanner>
 
           <section className="card p-4 sm:p-5">
@@ -947,12 +1005,7 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
                   compact
                   icon={ArrowLeftRight}
                   title="Aucun versement ou retrait"
-                  description="Ajoutez ces mouvements dans le journal des opérations pour enrichir l’historique et la performance pondérée."
-                  action={
-                    <Link to="/patrimoine?vue=operations&nouveau=operation" className="link-accent text-xs">
-                      Ajouter une opération
-                    </Link>
-                  }
+                  description="Les versements et retraits synchronisés depuis Finary enrichiront l’historique et la performance pondérée."
                   className="py-8"
                 />
               ) : (
@@ -1004,12 +1057,7 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
                   compact
                   icon={History}
                   title="Aucune transaction"
-                  description="Les achats, ventes, dividendes, frais et splits apparaîtront ici."
-                  action={
-                    <Link to="/patrimoine?vue=operations&nouveau=operation" className="link-accent text-xs">
-                      Ajouter une opération
-                    </Link>
-                  }
+                  description="Les achats, ventes, dividendes, frais et splits synchronisés apparaîtront ici."
                   className="py-8"
                 />
               ) : (
@@ -1056,29 +1104,7 @@ export default function Investments({ embedded = false }: { embedded?: boolean }
         </div>
       )}
 
-      {/* Formulaires et confirmations */}
-      <HoldingModal
-        open={assetModalOpen}
-        holding={editingHolding}
-        onClose={() => {
-          setAssetModalOpen(false);
-          setEditingHolding(null);
-        }}
-        onSave={saveHolding}
-      />
-      <SplitModal open={splitModalOpen} holdings={finance.holdings} onClose={() => setSplitModalOpen(false)} onSubmit={handleSplit} />
-      <ConfirmDialog
-        open={deleteHolding !== null}
-        onClose={() => setDeleteHolding(null)}
-        onConfirm={confirmDeleteHolding}
-        title="Supprimer cet actif ?"
-        description={
-          deleteHolding
-            ? `« ${deleteHolding.name} » sera retiré du portefeuille (valeur ${formatCurrency(holdingValue(deleteHolding))}). Les opérations liées restent dans le journal, sans être rattachées à cet actif.`
-            : ''
-        }
-        confirmLabel="Supprimer l’actif"
-      />
+      <HoldingAnalysisModal holding={analysisHolding} totalValue={stats.value} onClose={() => setAnalysisHolding(null)} />
     </div>
   );
 }

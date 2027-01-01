@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import clsx from 'clsx';
 import {
   BookOpen,
@@ -30,6 +31,7 @@ import {
   type TransactionType,
 } from '../types';
 import { Badge, ConfirmDialog, EmptyState, InfoBanner, Modal, PageHeader } from '../components/ui';
+import { useReducedMotion } from '../hooks/useReducedMotion';
 
 type TabId = 'liabilities' | 'journal';
 
@@ -400,6 +402,227 @@ function TransactionModal({
 }
 
 // ---------------------------------------------------------------------------
+// Échéancier prévisionnel des crédits
+// ---------------------------------------------------------------------------
+
+interface SchedulePoint {
+  month: string;
+  remaining: number;
+  repaid: number;
+  interestPaid: number;
+}
+
+interface LoanSchedule {
+  points: SchedulePoint[];
+  totalInterest: number;
+  endMonth: string;
+}
+
+function monthKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function addMonths(base: Date, months: number): Date {
+  return new Date(base.getFullYear(), base.getMonth() + months, 1);
+}
+
+/**
+ * Simule un échéancier mensuel à partir du capital restant dû, du taux annuel et de la mensualité.
+ * Renvoie null si les données sont insuffisantes (mensualité absente ou inférieure aux intérêts).
+ */
+function buildLoanSchedule(liability: Liability): LoanSchedule | null {
+  const payment = liability.monthlyPayment;
+  if (payment === undefined || !Number.isFinite(payment) || payment <= 0 || liability.balance <= 0) return null;
+  const annualRate = liability.rate !== undefined && Number.isFinite(liability.rate) && liability.rate >= 0 ? liability.rate : 0;
+  const monthlyRate = annualRate / 100 / 12;
+  const principal = liability.balance;
+  let balance = principal;
+  let interestPaid = 0;
+  const start = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  const points: SchedulePoint[] = [{ month: monthKey(start), remaining: round2(balance), repaid: 0, interestPaid: 0 }];
+  let monthIndex = 0;
+  while (balance > 0.005 && monthIndex < 600) {
+    monthIndex += 1;
+    const interest = balance * monthlyRate;
+    const principalPart = Math.min(payment - interest, balance);
+    if (principalPart <= 0) return null;
+    balance = Math.max(0, balance - principalPart);
+    interestPaid += interest;
+    points.push({
+      month: monthKey(addMonths(start, monthIndex)),
+      remaining: round2(balance),
+      repaid: round2(principal - balance + interestPaid),
+      interestPaid: round2(interestPaid),
+    });
+  }
+  if (balance > 0.005) return null;
+  return { points, totalInterest: interestPaid, endMonth: points[points.length - 1].month };
+}
+
+function formatMonthLabel(key: string): string {
+  const [year, month] = key.split('-').map(Number);
+  if (!year || !month) return key;
+  return new Intl.DateTimeFormat('fr-FR', { month: 'short', year: '2-digit' }).format(new Date(year, month - 1, 1));
+}
+
+function formatScheduleAmount(value: number): string {
+  if (Math.abs(value) >= 1_000_000) return `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 }).format(value / 1_000_000)} M€`;
+  if (Math.abs(value) >= 1_000) return `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(value / 1_000)} k€`;
+  return `${new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 }).format(value)} €`;
+}
+
+function LoanScheduleCard({ liabilities }: { liabilities: Liability[] }) {
+  const reduceMotion = useReducedMotion();
+  const gradientId = `loan-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
+  const [view, setView] = useState<'remaining' | 'repaid'>('remaining');
+  const today = useMemo(() => new Date(), []);
+  const overview = useMemo(() => {
+    const schedules = liabilities.map(buildLoanSchedule).filter((item): item is LoanSchedule => item !== null);
+    if (schedules.length === 0) return null;
+    const start = new Date(today.getFullYear(), today.getMonth(), 1);
+    const maxLength = Math.max(...schedules.map((schedule) => schedule.points.length));
+    const points: SchedulePoint[] = [];
+    for (let index = 0; index < maxLength; index += 1) {
+      let remaining = 0;
+      let repaid = 0;
+      let interestPaid = 0;
+      for (const schedule of schedules) {
+        const point = schedule.points[Math.min(index, schedule.points.length - 1)];
+        remaining += point.remaining;
+        repaid += point.repaid;
+        interestPaid += point.interestPaid;
+      }
+      points.push({ month: monthKey(addMonths(start, index)), remaining: round2(remaining), repaid: round2(repaid), interestPaid: round2(interestPaid) });
+    }
+    return {
+      points,
+      totalInterest: schedules.reduce((sum, schedule) => sum + schedule.totalInterest, 0),
+      endMonth: schedules.reduce((latest, schedule) => (schedule.endMonth > latest ? schedule.endMonth : latest), schedules[0].endMonth),
+      covered: schedules.length,
+      excluded: liabilities.length - schedules.length,
+    };
+  }, [liabilities, today]);
+
+  if (liabilities.length === 0) return null;
+
+  const dataKey = view === 'remaining' ? 'remaining' : 'repaid';
+  const loading = view === 'remaining' ? 'Capital restant dû' : 'Total remboursé';
+  const totalRemaining = liabilities.reduce((sum, item) => sum + item.balance, 0);
+
+  return (
+    <section className="card p-4 sm:p-5" aria-label="Échéancier prévisionnel des crédits">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2 className="section-title">Échéancier prévisionnel</h2>
+          <p className="mt-1 max-w-3xl text-xs leading-relaxed text-muted">
+            Simulation mensuelle à partir du capital restant dû, du taux annuel et de la mensualité. Hypothèse : taux et mensualité constants, sans remboursement anticipé ni frais.
+          </p>
+        </div>
+        {overview && (
+          <div className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-border bg-white/[0.025] p-1" role="group" aria-label="Indicateur affiché sur le graphique">
+            {(['remaining', 'repaid'] as const).map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => setView(item)}
+                aria-pressed={view === item}
+                className={clsx(
+                  'rounded-lg px-3 py-1.5 text-xs font-medium transition-all focus-visible:ring-2 focus-visible:ring-accent/50',
+                  view === item ? 'bg-accent/20 text-ink shadow-inset' : 'text-muted hover:text-ink',
+                )}
+              >
+                {item === 'remaining' ? 'Capital restant dû' : 'Total remboursé'}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {!overview ? (
+        <p className="mt-4 rounded-xl border border-border/70 bg-white/[0.02] px-4 py-5 text-xs leading-relaxed text-muted">
+          Renseignez une mensualité (et un taux) pour chaque crédit afin de calculer l’échéancier. Sans mensualité suffisante pour couvrir les intérêts, aucune simulation n’est possible.
+        </p>
+      ) : (
+        <>
+          <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <div className="card-flat p-4">
+              <p className="section-kicker">Capital restant dû</p>
+              <p className="tabular mt-2 text-xl font-semibold tracking-tight text-ink">{formatCurrency(totalRemaining)}</p>
+              <p className="mt-1.5 text-[11px] text-muted">Sur {overview.covered} crédit{overview.covered > 1 ? 's' : ''} simulé{overview.covered > 1 ? 's' : ''}.</p>
+            </div>
+            <div className="card-flat p-4">
+              <p className="section-kicker">Intérêts restants estimés</p>
+              <p className="tabular mt-2 text-xl font-semibold tracking-tight text-ink">{formatCurrency(overview.totalInterest)}</p>
+              <p className="mt-1.5 text-[11px] text-muted">Soit {formatCurrency(totalRemaining + overview.totalInterest)} à rembourser au total (capital + intérêts).</p>
+            </div>
+            <div className="card-flat p-4">
+              <p className="section-kicker">Dernier remboursement estimé</p>
+              <p className="tabular mt-2 text-xl font-semibold tracking-tight text-ink">{formatMonthLabel(overview.endMonth)}</p>
+              <p className="mt-1.5 text-[11px] text-muted">
+                {overview.excluded > 0 ? `${overview.excluded} crédit${overview.excluded > 1 ? 's' : ''} non simulé${overview.excluded > 1 ? 's' : ''} (mensualité manquante).` : 'Tous les crédits sont pris en compte.'}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-5 h-[280px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={overview.points} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="rgb(var(--accent-bright))" stopOpacity={0.32} />
+                    <stop offset="100%" stopColor="rgb(var(--accent-bright))" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid stroke="rgba(255,255,255,0.055)" strokeDasharray="3 6" vertical={false} />
+                <XAxis
+                  dataKey="month"
+                  tickFormatter={(value: string) => formatMonthLabel(value)}
+                  tickLine={false}
+                  axisLine={false}
+                  tick={{ fill: '#9CA3AF', fontSize: 11 }}
+                  interval="preserveStartEnd"
+                  minTickGap={22}
+                  dy={8}
+                />
+                <YAxis
+                  tickFormatter={(value: number) => formatScheduleAmount(value)}
+                  tickLine={false}
+                  axisLine={false}
+                  tick={{ fill: '#9CA3AF', fontSize: 11 }}
+                  width={62}
+                  domain={[0, 'auto']}
+                />
+                <Tooltip
+                  formatter={(value: number) => [formatCurrency(value), loading]}
+                  labelFormatter={(label: string) => formatMonthLabel(label)}
+                  contentStyle={{ background: '#14141b', border: '1px solid rgba(255,255,255,0.09)', borderRadius: 14, fontSize: 12 }}
+                  labelStyle={{ color: '#9CA3AF', fontSize: 11 }}
+                  cursor={{ stroke: 'rgba(255,255,255,0.16)', strokeDasharray: '4 4' }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey={dataKey}
+                  stroke="rgb(var(--accent-bright))"
+                  strokeWidth={2.2}
+                  fill={`url(#${gradientId})`}
+                  dot={false}
+                  activeDot={{ r: 4.5, fill: 'rgb(var(--accent-bright))', stroke: '#09090D', strokeWidth: 2 }}
+                  isAnimationActive={!reduceMotion}
+                  animationDuration={650}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+          <p className="mt-2 text-[11px] leading-relaxed text-muted/75">
+            « Total remboursé » cumule le capital remboursé et les intérêts depuis aujourd’hui. Le graphique s’arrête à l’extinction du dernier crédit simulé.
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Page Crédits & opérations
 // ---------------------------------------------------------------------------
 
@@ -501,30 +724,14 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
     { id: 'journal', label: 'Journal', count: finance.transactions.length, icon: BookOpen },
   ];
 
-  const headerActions = (
-    <>
-      <button type="button" className="btn-secondary" onClick={() => { setTab('journal'); setEditingTransaction(null); setTransactionModalOpen(true); }}>
-        <Plus size={16} aria-hidden="true" />
-        Opération
-      </button>
-      <button type="button" className="btn-primary" onClick={() => { setTab('liabilities'); setEditingLiability(null); setLiabilityModalOpen(true); }}>
-        <Plus size={16} aria-hidden="true" />
-        Ajouter un crédit
-      </button>
-    </>
-  );
-
   return (
     <div className={embedded ? 'space-y-8' : 'space-y-8 sm:space-y-10'}>
-      {embedded ? (
-        <div className="flex flex-wrap items-center justify-end gap-2.5">{headerActions}</div>
-      ) : (
+      {!embedded && (
         <PageHeader
           eyebrow="Patrimoine au quotidien"
           icon={CreditCard}
           title="Crédits & opérations"
-          subtitle="Crédits, dettes et journal des opérations. Tous les montants sont en euros et proviennent de vos saisies."
-          actions={headerActions}
+          subtitle="Crédits, dettes et journal des opérations, en lecture seule. Les montants proviennent de la synchronisation Finary."
         />
       )}
 
@@ -582,28 +789,18 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
           <div className="flex flex-col gap-3 border-b border-border/70 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <div>
               <h2 className="section-title">Crédits et dettes</h2>
-              <p className="mt-1 text-xs leading-relaxed text-muted">Capital restant dû au jour de votre saisie. Les mensualités servent uniquement d’information.</p>
+              <p className="mt-1 text-xs leading-relaxed text-muted">Capital restant dû et caractéristiques du crédit. Les mensualités servent uniquement d’information.</p>
             </div>
-            <button type="button" className="btn-secondary !px-3.5 !py-2 !text-xs" onClick={() => { setEditingLiability(null); setLiabilityModalOpen(true); }}>
-              <Plus size={14} aria-hidden="true" />
-              Ajouter un crédit
-            </button>
           </div>
           {finance.liabilities.length === 0 ? (
             <EmptyState
               icon={CreditCard}
-              title="Aucun crédit saisi"
-              description="Ajoutez vos emprunts pour obtenir un patrimoine net. Sans dette, vos actifs bruts et nets sont identiques."
-              action={
-                <button type="button" className="btn-primary" onClick={() => { setEditingLiability(null); setLiabilityModalOpen(true); }}>
-                  <Plus size={16} aria-hidden="true" />
-                  Ajouter un crédit
-                </button>
-              }
+              title="Aucun crédit"
+              description="Les emprunts synchronisés depuis Finary apparaîtront ici et seront déduits du patrimoine net."
             />
           ) : (
             <div className="overflow-x-auto">
-              <table className="table-dark min-w-[680px]">
+              <table className="table-dark min-w-[600px]">
                 <thead>
                   <tr>
                     <th>Dette</th>
@@ -611,7 +808,6 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
                     <th className="!text-right">Capital restant dû</th>
                     <th className="!text-right">Mensualité</th>
                     <th className="!text-right">Taux annuel</th>
-                    <th className="!text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -624,22 +820,13 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
                       <td className="tabular text-right font-medium">{formatCurrency(liability.balance)}</td>
                       <td className="tabular text-right text-muted">{liability.monthlyPayment !== undefined ? formatCurrency(liability.monthlyPayment) : '—'}</td>
                       <td className="tabular text-right text-muted">{liability.rate !== undefined ? formatPercent(liability.rate, { signed: false }) : '—'}</td>
-                      <td>
-                        <div className="flex items-center justify-end gap-0.5">
-                          <button type="button" className="btn-icon h-8 w-8" aria-label={`Modifier ${liability.name}`} title="Modifier" onClick={() => { setEditingLiability(liability); setLiabilityModalOpen(true); }}>
-                            <Pencil size={15} aria-hidden="true" />
-                          </button>
-                          <button type="button" className="btn-icon h-8 w-8 hover:text-negative" aria-label={`Supprimer ${liability.name}`} title="Supprimer" onClick={() => setDeleteLiability(liability)}>
-                            <Trash2 size={15} aria-hidden="true" />
-                          </button>
-                        </div>
-                      </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
           )}
+          <LoanScheduleCard liabilities={finance.liabilities} />
         </section>
       )}
 
@@ -651,13 +838,9 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
               <div className="max-w-2xl">
                 <h2 className="section-title">Journal des opérations</h2>
                 <p className="mt-1 text-xs leading-relaxed text-muted">
-                  Historique des achats, ventes, versements, retraits, dividendes et frais. Les versements et retraits servent au calcul de la performance pondérée. Les positions ne sont pas modifiées automatiquement.
+                  Historique des achats, ventes, versements, retraits, dividendes et frais, en lecture seule. Les versements et retraits servent au calcul de la performance pondérée.
                 </p>
               </div>
-              <button type="button" className="btn-secondary shrink-0 !px-3.5 !py-2 !text-xs" onClick={() => { setEditingTransaction(null); setTransactionModalOpen(true); }}>
-                <Plus size={14} aria-hidden="true" />
-                Ajouter une opération
-              </button>
             </div>
             <div className="mt-4 flex flex-col gap-2.5 sm:flex-row">
               <div className="relative flex-1">
@@ -687,19 +870,13 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
             <EmptyState
               icon={BookOpen}
               title="Journal vide"
-              description="Enregistrez vos versements, achats, dividendes et frais pour conserver un historique et calculer vos flux."
-              action={
-                <button type="button" className="btn-primary" onClick={() => { setEditingTransaction(null); setTransactionModalOpen(true); }}>
-                  <Plus size={16} aria-hidden="true" />
-                  Ajouter une opération
-                </button>
-              }
+              description="Les versements, achats, dividendes et frais synchronisés depuis Finary apparaîtront ici."
             />
           ) : filteredTransactions.length === 0 ? (
             <EmptyState icon={Search} title="Aucune opération ne correspond" description="Modifiez votre recherche ou le filtre de type." compact />
           ) : (
             <div className="overflow-x-auto">
-              <table className="table-dark min-w-[720px]">
+              <table className="table-dark min-w-[640px]">
                 <thead>
                   <tr>
                     <th>Date</th>
@@ -707,7 +884,6 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
                     <th>Type</th>
                     <th>Actif lié</th>
                     <th className="!text-right">Montant</th>
-                    <th className="!text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -732,22 +908,6 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
                         <td className="tabular whitespace-nowrap text-right font-medium">
                           {transaction.type === 'split' ? <span className="font-normal text-muted">—</span> : formatCurrency(transaction.amount)}
                         </td>
-                        <td>
-                          <div className="flex items-center justify-end gap-0.5">
-                            {transaction.type !== 'split' ? (
-                              <button type="button" className="btn-icon h-8 w-8" aria-label={`Modifier ${transaction.label}`} title="Modifier" onClick={() => { setEditingTransaction(transaction); setTransactionModalOpen(true); }}>
-                                <Pencil size={15} aria-hidden="true" />
-                              </button>
-                            ) : (
-                              <span className="px-1.5 text-[10px] text-muted" title="Pour modifier un split, supprimez-le puis créez-le à nouveau.">
-                                Outil Split
-                              </span>
-                            )}
-                            <button type="button" className="btn-icon h-8 w-8 hover:text-negative" aria-label={`Supprimer ${transaction.label}`} title="Supprimer" onClick={() => setDeleteTransaction(transaction)}>
-                              <Trash2 size={15} aria-hidden="true" />
-                            </button>
-                          </div>
-                        </td>
                       </tr>
                     );
                   })}
@@ -758,39 +918,6 @@ export default function Finances({ embedded = false }: { embedded?: boolean } = 
         </section>
       )}
 
-      {/* Formulaires */}
-      <LiabilityModal open={liabilityModalOpen} liability={editingLiability} onClose={() => { setLiabilityModalOpen(false); setEditingLiability(null); }} onSave={saveLiability} />
-      <TransactionModal
-        open={transactionModalOpen}
-        transaction={editingTransaction}
-        holdings={finance.holdings.map((holding) => ({ id: holding.id, name: holding.name, symbol: holding.symbol }))}
-        onClose={() => { setTransactionModalOpen(false); setEditingTransaction(null); }}
-        onSave={saveTransaction}
-      />
-
-      {/* Confirmations */}
-      <ConfirmDialog
-        open={deleteLiability !== null}
-        onClose={() => setDeleteLiability(null)}
-        onConfirm={confirmDeleteLiability}
-        title="Supprimer ce crédit ?"
-        description={deleteLiability ? `« ${deleteLiability.name} » ne sera plus déduit de votre patrimoine net.` : ''}
-        confirmLabel="Supprimer le crédit"
-      />
-      <ConfirmDialog
-        open={deleteTransaction !== null}
-        onClose={() => setDeleteTransaction(null)}
-        onConfirm={confirmDeleteTransaction}
-        title={deleteTransaction?.type === 'split' ? 'Annuler ce split ?' : 'Supprimer cette opération ?'}
-        description={
-          deleteTransaction?.type === 'split'
-            ? `Le split « ${deleteTransaction.label} » sera supprimé et l’actif sera ajusté en sens inverse (quantité ÷ ${deleteTransaction.quantity}, prix moyen × ${deleteTransaction.quantity}).`
-            : deleteTransaction
-              ? `« ${deleteTransaction.label} » sera retiré du journal. Vos positions ne changent pas automatiquement.`
-              : ''
-        }
-        confirmLabel={deleteTransaction?.type === 'split' ? 'Annuler le split' : 'Supprimer l’opération'}
-      />
     </div>
   );
 }

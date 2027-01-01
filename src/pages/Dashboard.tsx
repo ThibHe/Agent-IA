@@ -142,7 +142,7 @@ function goalMoney(value: number, currency: string): string {
   }
 }
 
-function GoalCard({ goal }: { goal: Goal }) {
+function GoalCard({ goal, featured = false }: { goal: Goal; featured?: boolean }) {
   const status = goal.status ? GOAL_STATUS_META[goal.status] : undefined;
   const percent =
     goal.currentAmount !== null && goal.targetAmount !== null && goal.targetAmount > 0
@@ -168,7 +168,14 @@ function GoalCard({ goal }: { goal: Goal }) {
   }
 
   return (
-    <article className="relative flex h-full flex-col overflow-hidden rounded-[22px] border border-accent/20 bg-gradient-to-br from-accent/[0.10] via-white/[0.02] to-transparent p-5 transition-all duration-500 hover:border-accent/45 sm:p-6">
+    <article
+      className={clsx(
+        'relative flex h-full flex-col overflow-hidden rounded-[22px] border bg-gradient-to-br from-accent/[0.10] via-white/[0.02] to-transparent p-5 transition-all duration-500 hover:border-accent/45 sm:p-6',
+        featured
+          ? 'border-accent/45 bg-accent/[0.08] shadow-[0_18px_50px_-24px_rgb(var(--accent)/0.65)] md:col-span-2 xl:col-span-1 xl:row-span-2'
+          : 'border-accent/20',
+      )}
+    >
       <div className="pointer-events-none absolute -right-12 -top-16 h-40 w-40 rounded-full bg-accent/[0.12] blur-3xl" aria-hidden="true" />
       <header className="relative flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
@@ -221,9 +228,32 @@ function GoalCard({ goal }: { goal: Goal }) {
   );
 }
 
+function goalProgress(goal: Goal): number {
+  if (goal.currentAmount !== null && goal.targetAmount !== null && goal.targetAmount > 0) {
+    return (goal.currentAmount / goal.targetAmount) * 100;
+  }
+  if (
+    goal.currentCoverageMonths !== null &&
+    goal.currentCoverageMonths !== undefined &&
+    goal.targetCoverageMonths !== null &&
+    goal.targetCoverageMonths !== undefined &&
+    goal.targetCoverageMonths > 0
+  ) {
+    return (goal.currentCoverageMonths / goal.targetCoverageMonths) * 100;
+  }
+  return -1;
+}
+
 function GoalsSection() {
   const { finance } = useApp();
   if (finance.goals.length === 0) return null;
+  // Projets de vie (ex. « 1 Million € d'actif ») en premier, puis progression décroissante.
+  const sortedGoals = [...finance.goals].sort((a, b) => {
+    const aLife = a.kind === 'life_project' ? 0 : 1;
+    const bLife = b.kind === 'life_project' ? 0 : 1;
+    if (aLife !== bLife) return aLife - bLife;
+    return goalProgress(b) - goalProgress(a);
+  });
   return (
     <section aria-label="Objectifs" className="animate-rise">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
@@ -236,8 +266,8 @@ function GoalsSection() {
         </div>
       </div>
       <div className="stagger mt-7 grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-        {finance.goals.map((goal) => (
-          <GoalCard key={goal.id} goal={goal} />
+        {sortedGoals.map((goal, index) => (
+          <GoalCard key={goal.id} goal={goal} featured={index === 0} />
         ))}
       </div>
     </section>
@@ -693,16 +723,12 @@ export default function Dashboard() {
               </span>
               <h2 className="mt-4 text-balance text-2xl font-semibold tracking-[-0.02em] text-ink sm:text-[28px]">Votre centre de contrôle est prêt.</h2>
               <p className="mt-3 text-sm leading-relaxed text-muted">
-                Ajoutez vos premiers actifs, crédits ou opérations pour alimenter le tableau de bord. Aucun chiffre n’est inventé : tant qu’aucune donnée n’est saisie, les indicateurs restent vides.
+                Connectez Finary depuis Patrimoine pour synchroniser vos actifs, crédits et objectifs. Aucun chiffre n’est inventé : tant qu’aucune donnée n’est disponible, les indicateurs restent vides.
               </p>
               <div className="mt-6 flex flex-wrap gap-2.5">
-                <Link to="/patrimoine?vue=investissements&nouveau=actif" className="btn-primary">
+                <Link to="/patrimoine" className="btn-primary">
                   <Plus size={16} aria-hidden="true" />
-                  Ajouter un actif
-                </Link>
-                <Link to="/patrimoine?vue=operations&nouveau=credit" className="btn-secondary">
-                  <Plus size={16} aria-hidden="true" />
-                  Ajouter un crédit
+                  Ouvrir Patrimoine
                 </Link>
                 <button type="button" onClick={handleLoadDemo} className="btn-secondary">
                   <FlaskConical size={16} aria-hidden="true" />
@@ -744,7 +770,7 @@ export default function Dashboard() {
         >
           {finance.holdings.length > 0 ? (
             <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-              <span>Investi {formatCurrency(portfolio.invested)}</span>
+              <span>Coût d’acquisition {formatCurrency(portfolio.invested)}</span>
               <span className="text-border">·</span>
               <span className={clsx('tabular font-semibold', portfolio.gain > 0 ? 'text-positive' : portfolio.gain < 0 ? 'text-negative' : 'text-muted')}>
                 {formatSignedCurrency(portfolio.gain)}
@@ -818,10 +844,10 @@ export default function Dashboard() {
             period={period}
             onPeriodChange={setPeriod}
             emptyTitle="Pas encore d’historique"
-            emptyDescription="Enregistrez une valorisation depuis Patrimoine pour créer un point de départ. Deux points suffisent pour tracer une courbe."
+            emptyDescription="Synchronisez Finary (ou chargez la démonstration) pour créer un historique de valorisation. Deux points suffisent pour tracer une courbe."
             emptyAction={
               <Link to="/patrimoine" className="btn-secondary !py-2 !text-xs">
-                Gérer les relevés
+                Voir le patrimoine
               </Link>
             }
           />

@@ -215,12 +215,11 @@ export function Layout() {
                 <input
                   id="exit-pin"
                   type="password"
-                  inputMode="numeric"
                   autoFocus
                   autoComplete="off"
-                  className="input font-mono tracking-[0.3em]"
+                  className="input font-mono tracking-[0.15em]"
                   value={pinInput}
-                  onChange={(event) => setPinInput(event.target.value.replace(/\D/g, '').slice(0, 8))}
+                  onChange={(event) => setPinInput(event.target.value.slice(0, 64))}
                   placeholder="••••"
                 />
                 {pinError && (

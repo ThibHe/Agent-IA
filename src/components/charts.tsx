@@ -131,7 +131,8 @@ export function EvolutionChart({
                 tickLine={false}
                 axisLine={false}
                 tick={{ fill: '#9CA3AF', fontSize: 11 }}
-                minTickGap={30}
+                interval="preserveStartEnd"
+                minTickGap={period === '5y' || period === 'max' ? 26 : 16}
                 dy={8}
               />
               <YAxis
