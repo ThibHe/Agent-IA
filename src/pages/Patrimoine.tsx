@@ -371,12 +371,12 @@ export default function Patrimoine({ embedded = false }: { embedded?: boolean } 
                 {finaryBackend
                   ? finaryStatus === 'unknown'
                     ? 'Vérification de la connexion Finary…'
-                    : 'Connexion Finary non active : ouvrez la page Finary pour vous connecter et synchroniser.'
+                    : 'Connexion Finary non active : ouvrez Paramètres → Connexions → Finary pour vous connecter et synchroniser.'
                   : 'Connexion Finary non configurée.'}
               </p>
             </div>
           </div>
-          <Link to="/finary" className="btn-secondary shrink-0 !py-2 !text-xs">
+          <Link to="/parametres?focus=finary" className="btn-secondary shrink-0 !py-2 !text-xs">
             Ouvrir la connexion Finary
             <ArrowRight size={14} aria-hidden="true" />
           </Link>

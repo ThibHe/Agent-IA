@@ -2,7 +2,7 @@
 
 Application Web personnelle, entièrement en français et sans dépendance payante : assistant IA, tableau de bord financier et patrimonial, agenda, actualités RSS, automatisations n8n et recherche de voitures. Le tout dans une interface sombre « Dark Red Futuristic » (React, TypeScript, Vite, Tailwind CSS, Lucide, Recharts).
 
-> **Principe de base : aucun chiffre, message ou statut n'est inventé.** Tant qu'un service n'est pas réellement connecté (IA, Finary, emails, n8n), l'interface l'indique clairement. Un jeu de démonstration est disponible **uniquement par clic**, avec un bandeau permanent et un bouton pour l'effacer.
+> **Principe de base : aucun chiffre, message ou statut n'est inventé.** Tant qu'un service n'est pas réellement connecté (IA, Finary, n8n), l'interface l'indique clairement. Un jeu de démonstration est disponible **uniquement par clic**, avec un bandeau permanent et un bouton pour l'effacer.
 
 ## Sommaire
 
@@ -36,16 +36,15 @@ Avec npm : `npm install`, puis `npm run dev`, `npm run build`, etc.
 
 | Module | Ce qui fonctionne réellement |
 | --- | --- |
-| **Dashboard** | 4 indicateurs (patrimoine net, portefeuille, dettes, performance), section **Objectifs** (objectifs Finary : matelas de sécurité, projet de vie, progression et échéance), courbe d'évolution avec périodes 1 mois → maximum, répartition par catégorie, widgets d'organisation (rendez-vous, tâches, emails, actualités, automatisations). Widgets réorganisables, masquables, agrandissables ; disposition enregistrée. |
+| **Dashboard** | 4 indicateurs (patrimoine net, portefeuille, dettes, performance), section **Objectifs** (objectifs Finary : matelas de sécurité, projet de vie, progression et échéance), courbe d'évolution avec périodes 1 mois → maximum, répartition par catégorie, widgets d'organisation (rendez-vous, tâches, actualités, automatisations). Widgets réorganisables, masquables, agrandissables ; disposition enregistrée. |
 | **Assistant IA** | Conversations multiples, historique, recherche, renommage, suppression, Markdown + blocs de code, copie, indicateur de génération, gestion d'erreurs. 4 modes : Général, Personnel, Finance, Recherche. |
 | **Chat flottant** | Bouton discret sur toutes les pages, panneau latéral (plein écran sur mobile, agrandissable sur ordinateur), fermeture par Échap, conversation conservée. |
 | **Patrimoine** (onglet unique) | Regroupe les crédits, opérations, investissements et le patrimoine avec trois sous-vues internes : **Vue d’ensemble** (synthèse actifs/dettes, répartition, courbe nette, relevés de valorisation, rendement annualisé et performance pondérée des flux), **Crédits & opérations** (crédits, journal des versements, retraits, achats, ventes, dividendes, frais et splits) et **Investissements** (tableau filtrable et triable, outil de split, historique et performances). Les comptes bancaires ne sont pas gérés. Les anciennes routes `/finances` et `/investissements` redirigent automatiquement. |
-| **Finary** | Page de statut, autorisations, synchronisation et configuration du backend sécurisé. Affiche « Connexion Finary non configurée. » tant qu'aucun backend ne répond. |
+| **Finary** | Intégré à **Paramètres → Connexions** : statut, autorisations, vérification, synchronisation, déconnexion, date de synchronisation et erreurs. Affiche « Connexion Finary non configurée. » tant qu'aucun backend ne répond. L'ancienne adresse `#/finary` redirige vers cette section. |
 | **Agenda** | Vues mois / semaine / jour, événements, tâches avec priorité et échéance, rappels par notification navigateur. |
-| **Emails** | Module présenté comme **non connecté** : aucun message fictif. La connexion nécessite un backend OAuth (voir plus bas). |
 | **Actualités** | Flux RSS/Atom réellement interrogés depuis le navigateur, sources et catégories personnalisables, recherche, favoris, cache local des articles. |
 | **Automatisations** | Workflows n8n déclenchés par webhook (`POST` réel), statuts, historique, exécution manuelle, activation/désactivation. |
-| **Paramètres** | Nom et signature de l'assistant (utilisé partout, aucun texte figé), thème Cramoisi par défaut + couleur secondaire (Rubis)/densité, **sécurité & mode présentation** (lecture seule, code de sortie haché localement), connexion IA, Finary, n8n, proxy RSS, notifications, sauvegarde/import/export JSON, réinitialisation. Le sommaire latéral suit la section visible pendant le défilement. |
+| **Paramètres** | Sections repliables : **Compte** (identité, compte Google, sécurité & mode présentation, notifications), **Connexions** (IA avec partage du patrimoine, Finary, n8n), **Apparence** (thème Cramoisi par défaut + couleur personnalisée / densité / animations), **Données** (sauvegarde/import/export JSON, réinitialisation, stockage local) et **Avancé** (fermé par défaut : URL, jeton, modèle, température, proxy RSS). Le sommaire latéral suit la section visible. |
 
 ## Stockage local et confidentialité
 
@@ -60,10 +59,11 @@ Avec npm : `npm install`, puis `npm run dev`, `npm run build`, etc.
 
 L'IA n'est **jamais simulée**. Sans URL + modèle configurés, le chat affiche une erreur et un lien vers les paramètres.
 
-1. Paramètres → Connexion IA.
+1. Paramètres → Connexions → réglages avancés de l'IA.
 2. Renseignez une URL de base compatible OpenAI, par exemple `http://localhost:11434/v1`, et le nom exact du modèle (ex. `llama3.1:8b`).
 3. « Tester la connexion » appelle réellement `GET {url}/models`. L'envoi d'un message appelle `POST {url}/chat/completions` (flux non streaming).
-4. Les modes **Personnel** et **Finance** joignent automatiquement un résumé local des données concernées (agenda/tâches ou finances) au message envoyé. Rien n'est envoyé en mode Général ou Recherche en dehors de la conversation.
+4. Dans tous les modes, la date, l'heure et le fuseau de l'appareil sont ajoutés au message système (recalculés à chaque envoi) et l'IA est informée qu'elle n'a pas accès au Web.
+5. Si l'interrupteur **Partager mon patrimoine avec l'IA** est activé (par défaut), un résumé du patrimoine (totaux, positions, objectifs, opérations récentes, date de dernière synchronisation Finary) est joint. S'il est trop long, il est condensé et signalé comme partiel. Le mode **Personnel** joint aussi l'agenda et les tâches.
 
 **Ollama en local** : autorisez l'origine de JARVIS, par exemple :
 
@@ -75,15 +75,15 @@ Pour une clé API, utilisez un backend compatible OpenAI qui garde la clé côt�
 
 ## Connexion Finary (backend requis)
 
-La connexion officielle passe par le **connecteur MCP Finary** `https://public-api.finary.com/mcp`, avec autorisation utilisateur et accès en **lecture seule**. Le navigateur ne contacte jamais Finary directement, ne demande aucun mot de passe Finary et ne stocke aucun jeton. **La page Finary indique « Connexion Finary non configurée. » tant qu'aucun backend opérationnel n'est renseigné.**
+La connexion officielle passe par le **connecteur MCP Finary** `https://public-api.finary.com/mcp`, avec autorisation utilisateur et accès en **lecture seule**. Le navigateur ne contacte jamais Finary directement, ne demande aucun mot de passe Finary et ne stocke aucun jeton. **La section Paramètres → Connexions → Finary indique « Connexion Finary non configurée. » tant qu'aucun backend opérationnel n'est renseigné.**
 
 ### Backend local fourni (`backend/finary-server.ts`)
 
 Le dépôt contient un backend local qui fait le pont entre JARVIS et le connecteur MCP officiel : OAuth 2.0 avec PKCE et inscription automatique du client auprès de Finary, jetons conservés sur votre machine dans `backend/.data/finary.json` (ignoré par Git), aucune écriture chez Finary.
 
 1. Sur votre ordinateur : `bun run backend` (le serveur écoute sur `http://localhost:8787`).
-2. Dans JARVIS : Patrimoine → Connexion Finary, renseignez `http://localhost:8787` comme URL du backend et enregistrez.
-3. Cliquez sur **Connecter Finary**. Le navigateur s'ouvre sur l'écran Finary : choisissez vos accès, puis cliquez sur **Autoriser l'accès en lecture seule**.
+2. Dans JARVIS : Paramètres → Connexions → Avancé, renseignez `http://localhost:8787` comme URL du backend Finary et enregistrez.
+3. Dans Paramètres → Connexions → Finary, cliquez sur **Connecter Finary**. Le navigateur s'ouvre sur l'écran Finary : choisissez vos accès, puis cliquez sur **Autoriser l'accès en lecture seule**.
 4. Revenez sur JARVIS et cliquez sur **Vérifier le statut**, puis sur **Synchroniser**.
 
 Le site public (`https://thibhe.github.io`) peut appeler ce backend local tant que le serveur tourne et que votre navigateur l'autorise (CORS et accès réseau privé déjà configurés pour cette origine). Pour couper l'accès : `POST http://localhost:8787/api/finary/disconnect` ou retirez le connecteur dans votre compte Finary.
@@ -102,7 +102,7 @@ Données récupérées par la synchronisation (outils MCP `get_portfolio_overvie
 
 ### Contrat attendu d'un autre backend
 
-Configurez l'URL du backend dans la page **Finary** (adresse de base sans slash final). Le backend doit exposer ces deux routes, avec CORS autorisé pour l'origine de JARVIS :
+Configurez l'URL du backend dans **Paramètres → Connexions → Avancé** (adresse de base sans slash final). Le backend doit exposer ces deux routes, avec CORS autorisé pour l'origine de JARVIS :
 
 ### `GET /api/finary/status`
 
@@ -193,8 +193,7 @@ src/
   hooks/             useNow, useReducedMotion
   lib/               finance, storage, ai, finary, rss, db (IndexedDB), demo, format
   pages/             Dashboard, Assistant, Wealth (onglet Patrimoine : Patrimoine, crédits et
-                     opérations, Investments), Finary, Agenda, Emails, News, Automations,
-                     Settings, NotFound
+                     opérations, Investments), Agenda, News, Automations, Settings, NotFound
   types.ts           modèles, constantes et réglages par défaut
 backend/             backend local Finary (OAuth + client MCP officiel, jetons hors Git)
 .github/workflows/   déploiement GitHub Pages
@@ -206,7 +205,6 @@ Le nom de l'assistant est centralisé dans `settings.assistantName` (Paramètres
 ## Limites connues
 
 - **Pas de synchronisation multi-appareils** ni de compte utilisateur : tout est local au navigateur. L'authentification réelle viendra avec le backend.
-- **Emails** : module volontairement non connecté (aucun message fictif). Une intégration réelle nécessite un backend OAuth (Gmail/Outlook) avec consentement, lecture, résumé IA et confirmation avant envoi.
 - **IA** : pas de streaming token par token ; nécessite un serveur compatible OpenAI joignable depuis le navigateur (CORS).
 - **Rappels** : notifications navigateur uniquement lorsque l'onglet JARVIS est ouvert et que les notifications sont autorisées.
 - **Cours de marché** : aucune récupération automatique de cours ; les valorisations proviennent de vos saisies ou d'une synchronisation Finary.

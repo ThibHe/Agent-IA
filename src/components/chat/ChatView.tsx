@@ -25,6 +25,7 @@ import {
   requestAiCompletion,
 } from '../../lib/ai';
 import { formatTime, uid } from '../../lib/format';
+import { STORAGE_KEYS, readJSON } from '../../lib/storage';
 import { AI_MODES, type AiMode, type ChatMessage } from '../../types';
 import { LogoMark } from '../Logo';
 import { MarkdownContent, copyToClipboard } from './Markdown';
@@ -61,14 +62,17 @@ const SUGGESTIONS: Record<AiMode, string[]> = {
   ],
 };
 
-function ContextNote({ mode }: { mode: AiMode }) {
-  if (mode === 'finance') {
-    return <span> Un résumé de vos données financières est joint à la requête.</span>;
-  }
-  if (mode === 'personnel') {
-    return <span> Un résumé de votre agenda et de vos tâches est joint à la requête.</span>;
-  }
-  return null;
+function ContextNote({ mode, shareFinance }: { mode: AiMode; shareFinance: boolean }) {
+  return (
+    <>
+      {shareFinance ? (
+        <span> Le résumé de votre patrimoine est joint à la requête.</span>
+      ) : (
+        <span> Le partage du patrimoine avec l’IA est désactivé dans les paramètres.</span>
+      )}
+      {mode === 'personnel' && <span> Un résumé de votre agenda et de vos tâches est aussi joint.</span>}
+    </>
+  );
 }
 
 /** Contenu conversationnel partagé par la page Assistant et le panneau latéral. */
@@ -181,9 +185,13 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
       };
       addMessage(conversationId, userMessage);
 
-      let extraContext: string | undefined;
-      if (mode === 'finance') extraContext = buildFinanceContext(finance);
-      if (mode === 'personnel') extraContext = buildPersonalContext(events, tasks);
+      const shareFinance = settings.ai.shareFinance !== false;
+      const lastSyncAt =
+        readJSON<{ lastSyncAt?: string | null }>(`${STORAGE_KEYS.settings}.finary.connection`)?.lastSyncAt ?? null;
+      const contextParts: string[] = [];
+      if (shareFinance) contextParts.push(buildFinanceContext(finance, { lastSyncAt }));
+      if (mode === 'personnel') contextParts.push(buildPersonalContext(events, tasks));
+      const extraContext = contextParts.length > 0 ? contextParts.join('\n\n') : undefined;
 
       const requestMessages = buildChatRequestMessages([
         ...existingMessages.filter((message) => !message.error),
@@ -288,7 +296,7 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
         </div>
         <p className="mt-2 text-[11px] leading-relaxed text-muted/85">
           {AI_MODES[draftMode].description}
-          <ContextNote mode={draftMode} />
+          <ContextNote mode={draftMode} shareFinance={settings.ai.shareFinance !== false} />
         </p>
       </div>
 

@@ -12,6 +12,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decryptJson, encryptJson } from './finary-store.ts';
+import {
+  AI_MAX_MESSAGE_CHARS,
+  AI_MAX_SYSTEM_CHARS,
+  AI_MAX_TOTAL_CHARS,
+  prepareGeminiInput,
+  type AiInputMessage,
+} from './ai-limits.ts';
 import { DEFAULT_AI_MODEL, resolveAutoAiConfig, shouldReplaceFinance } from '../src/lib/autoSetup.ts';
 import { DEFAULT_AI_BASE_URL, type FinanceData } from '../src/types.ts';
 
@@ -684,6 +691,88 @@ describe('Branchement automatique après connexion Google', () => {
         ],
       }),
     ).toBe(false);
+  });
+});
+
+describe('Limites de contexte envoyé à Gemini', () => {
+  test('le message système peut dépasser 8 000 caractères (jusqu’à 20 000)', () => {
+    const system = 'S'.repeat(15_000);
+    const prepared = prepareGeminiInput([
+      { role: 'system', content: system },
+      { role: 'user', content: 'Bonjour' },
+    ]);
+    expect(prepared.systemText.length).toBe(15_000);
+    expect(prepared.systemText).toBe(system);
+    expect(prepared.truncated).toBe(false);
+    expect(prepared.contents).toHaveLength(1);
+    expect(prepared.contents[0].parts[0].text).toBe('Bonjour');
+  });
+
+  test('le message système est plafonné à 20 000 caractères', () => {
+    const prepared = prepareGeminiInput([
+      { role: 'system', content: 'S'.repeat(30_000) },
+      { role: 'user', content: 'Question' },
+    ]);
+    expect(prepared.systemText.length).toBe(AI_MAX_SYSTEM_CHARS);
+    expect(AI_MAX_SYSTEM_CHARS).toBe(20_000);
+    expect(prepared.truncated).toBe(true);
+    expect(prepared.contents[0].parts[0].text).toBe('Question');
+  });
+
+  test('la dernière question est toujours conservée, même avec un long historique', () => {
+    const messages: AiInputMessage[] = [{ role: 'system', content: 'Système' }];
+    for (let index = 0; index < 20; index += 1) {
+      messages.push({ role: 'user', content: `Question ancienne ${index} ` + 'x'.repeat(7_000) });
+      messages.push({ role: 'assistant', content: `Réponse ancienne ${index} ` + 'y'.repeat(7_000) });
+    }
+    messages.push({ role: 'user', content: 'Dernière question importante' });
+
+    const prepared = prepareGeminiInput(messages);
+    const totalChars =
+      prepared.systemText.length + prepared.contents.reduce((sum, item) => sum + item.parts[0].text.length, 0);
+    expect(totalChars).toBeLessThanOrEqual(AI_MAX_TOTAL_CHARS);
+    expect(AI_MAX_TOTAL_CHARS).toBe(40_000);
+    expect(prepared.truncated).toBe(true);
+
+    // La dernière question est présente et reste la dernière entrée envoyée.
+    const last = prepared.contents[prepared.contents.length - 1];
+    expect(last.role).toBe('user');
+    expect(last.parts[0].text).toBe('Dernière question importante');
+
+    // L'historique est conservé du plus récent au plus ancien : les vieux messages sont retirés.
+    const texts = prepared.contents.map((item) => item.parts[0].text);
+    expect(texts.some((text) => text.startsWith('Réponse ancienne 19'))).toBe(true);
+    expect(texts.some((text) => text.startsWith('Question ancienne 0'))).toBe(false);
+    // L'ordre chronologique est respecté dans la charge utile.
+    const recentResponseIndex = texts.findIndex((text) => text.startsWith('Réponse ancienne 19'));
+    const recentQuestionIndex = texts.findIndex((text) => text.startsWith('Question ancienne 19')) ?? -1;
+    if (recentQuestionIndex >= 0) expect(recentQuestionIndex).toBeLessThan(recentResponseIndex);
+  });
+
+  test('budget total : 40 000 caractères maximum, messages ordinaires plafonnés à 8 000, système prioritaire', () => {
+    const messages: AiInputMessage[] = [
+      { role: 'system', content: 'S'.repeat(18_000) },
+      { role: 'user', content: 'A'.repeat(8_000) },
+      { role: 'assistant', content: 'B'.repeat(8_000) },
+      { role: 'user', content: 'C'.repeat(2_000) },
+      { role: 'assistant', content: 'D'.repeat(8_000) },
+      { role: 'user', content: 'E'.repeat(30_000) },
+    ];
+    const prepared = prepareGeminiInput(messages);
+    const totalChars =
+      prepared.systemText.length + prepared.contents.reduce((sum, item) => sum + item.parts[0].text.length, 0);
+    expect(totalChars).toBeLessThanOrEqual(AI_MAX_TOTAL_CHARS);
+    expect(prepared.systemText.length).toBe(18_000);
+    // Chaque message ordinaire est plafonné à 8 000 caractères.
+    for (const item of prepared.contents) expect(item.parts[0].text.length).toBeLessThanOrEqual(AI_MAX_MESSAGE_CHARS);
+    // La dernière question (tronquée à 8 000) est conservée en dernier.
+    const last = prepared.contents[prepared.contents.length - 1];
+    expect(last.parts[0].text).toBe('E'.repeat(8_000));
+  });
+
+  test('sans message utilisateur, aucun contenu n’est envoyé', () => {
+    const prepared = prepareGeminiInput([{ role: 'system', content: 'Système' }]);
+    expect(prepared.contents).toHaveLength(0);
   });
 });
 

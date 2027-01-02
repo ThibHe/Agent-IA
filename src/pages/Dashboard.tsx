@@ -13,7 +13,6 @@ import {
   FlaskConical,
   Landmark,
   ListTodo,
-  Mail,
   Maximize2,
   Minimize2,
   Newspaper,
@@ -295,7 +294,6 @@ function GoalsSection() {
 const WIDGET_ICONS: Record<WidgetId, LucideIcon> = {
   appointments: CalendarClock,
   tasks: ListTodo,
-  emails: Mail,
   news: Newspaper,
   automations: Zap,
 };
@@ -303,7 +301,6 @@ const WIDGET_ICONS: Record<WidgetId, LucideIcon> = {
 const WIDGET_LINKS: Record<WidgetId, { to: string; label: string }> = {
   appointments: { to: '/agenda', label: 'l’agenda' },
   tasks: { to: '/agenda', label: 'les tâches' },
-  emails: { to: '/emails', label: 'le module Emails' },
   news: { to: '/actualites', label: 'les actualités' },
   automations: { to: '/automatisations', label: 'les automatisations' },
 };
@@ -426,22 +423,6 @@ function TasksWidget() {
   );
 }
 
-function EmailsWidget() {
-  return (
-    <EmptyState
-      compact
-      icon={Mail}
-      title="Boîte email non connectée"
-      description="Aucun message n’est simulé. La connexion se fera par un backend sécurisé."
-      action={
-        <Link to="/emails" className="link-accent text-xs">
-          Voir le module Emails
-        </Link>
-      }
-    />
-  );
-}
-
 function NewsWidget() {
   const { news } = useApp();
   const items = useMemo(
@@ -558,8 +539,6 @@ function renderWidgetBody(id: WidgetId) {
       return <AppointmentsWidget />;
     case 'tasks':
       return <TasksWidget />;
-    case 'emails':
-      return <EmailsWidget />;
     case 'news':
       return <NewsWidget />;
     case 'automations':

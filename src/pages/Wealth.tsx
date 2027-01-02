@@ -57,7 +57,7 @@ export default function Wealth() {
         title="Patrimoine"
         subtitle="Vos crédits, échéancier, investissements et relevés réunis dans une seule vue. Les montants proviennent uniquement de vos saisies ou d’une synchronisation autorisée."
         actions={
-          <Link to="/finary" className="btn-secondary">
+          <Link to="/parametres?focus=finary" className="btn-secondary">
             <ShieldCheck size={16} aria-hidden="true" />
             Connexion Finary
           </Link>

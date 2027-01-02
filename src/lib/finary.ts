@@ -5,7 +5,7 @@
 // passe obligatoirement par un backend possédant l'authentification OAuth.
 // Le navigateur ne voit jamais de identifiant Finary ni de jeton.
 //
-// Contrat attendu du backend (configuré dans Paramètres > Finary) :
+// Contrat attendu du backend (configuré dans Paramètres > Connexions > Avancé) :
 //   GET  {backendUrl}/api/finary/status
 //     -> { connected, lastSyncAt?, accountCount?, scopes?, authorizeUrl? }
 //   POST {backendUrl}/api/finary/sync

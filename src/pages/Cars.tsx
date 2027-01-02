@@ -136,7 +136,7 @@ export default function Cars() {
   const runSearch = useCallback(
     async (target: CarCriteria, silent = false) => {
       if (!backendBase) {
-        if (!silent) toast('Renseignez l’URL du backend dans Paramètres ou Connexion Finary.', 'info');
+        if (!silent) toast('Renseignez l’URL du backend dans Paramètres → Connexions (ou Avancé).', 'info');
         return;
       }
       if (!target.make.trim() || !target.model.trim()) {
@@ -239,7 +239,7 @@ export default function Cars() {
 
       {!backendBase && (
         <InfoBanner tone="warning" title="Backend non configuré">
-          Renseignez l’URL du backend dans <span className="font-semibold">Paramètres → Finary</span> (ou la connexion IA) pour lancer la recherche d’annonces.
+          Renseignez l’URL du backend dans <span className="font-semibold">Paramètres → Connexions → Avancé</span> (Finary ou IA) pour lancer la recherche d’annonces.
         </InfoBanner>
       )}
 

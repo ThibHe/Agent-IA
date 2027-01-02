@@ -5,6 +5,7 @@ import {
   Bell,
   BrainCircuit,
   Check,
+  ChevronDown,
   Database,
   Download,
   HardDrive,
@@ -19,6 +20,7 @@ import {
   Rss,
   Settings as SettingsIcon,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Upload,
   UserRound,
@@ -27,41 +29,43 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ACCENTS, DEFAULT_SETTINGS, type AccentId, type AiStatus, type BackupPayload } from '../types';
-import {
-  isAiConfigured,
-  normalizeAiBaseUrl,
-  testAiConnection,
-} from '../lib/ai';
+import { isAiConfigured, normalizeAiBaseUrl, testAiConnection } from '../lib/ai';
 import { normalizeBackendUrl } from '../lib/finary';
 import { getBackendToken, setBackendToken, setSessionToken, clearSessionToken, hasSession, onSessionChange } from '../lib/backendAuth';
 import { fetchGoogleAuthConfig, loadGoogleIdentity, signInWithGoogle, type GoogleAuthConfig } from '../lib/googleAuth';
 import { isValidFeedUrl } from '../lib/rss';
-import {
-  clamp,
-  formatBytes,
-  formatDateTime,
-  slugify,
-  todayISO,
-} from '../lib/format';
+import { clamp, formatBytes, formatDateTime, slugify, todayISO } from '../lib/format';
 import { isRecord } from '../lib/storage';
 import { useReducedMotion } from '../hooks/useReducedMotion';
 import { Badge, ConfirmDialog, PageHeader, type BadgeTone } from '../components/ui';
+import { FinarySettings } from '../components/FinarySettings';
 
-type SectionId = 'identite' | 'apparence' | 'presentation' | 'compte' | 'ia' | 'finary' | 'n8n' | 'rss' | 'donnees' | 'stockage' | 'notifications';
+type SectionId = 'compte' | 'connexions' | 'apparence' | 'donnees' | 'avance';
 
 const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
-  { id: 'identite', label: 'Identité', icon: UserRound },
-  { id: 'compte', label: 'Compte Google', icon: LogIn },
+  { id: 'compte', label: 'Compte', icon: UserRound },
+  { id: 'connexions', label: 'Connexions', icon: Link2 },
   { id: 'apparence', label: 'Apparence', icon: Palette },
-  { id: 'presentation', label: 'Sécurité & présentation', icon: Lock },
-  { id: 'ia', label: 'Connexion IA', icon: BrainCircuit },
-  { id: 'finary', label: 'Connexion Finary', icon: Link2 },
-  { id: 'n8n', label: 'Connexion n8n', icon: Zap },
-  { id: 'rss', label: 'Proxy RSS', icon: Rss },
-  { id: 'donnees', label: 'Données & sauvegarde', icon: Database },
-  { id: 'stockage', label: 'Stockage local', icon: HardDrive },
-  { id: 'notifications', label: 'Notifications', icon: Bell },
+  { id: 'donnees', label: 'Données', icon: Database },
+  { id: 'avance', label: 'Avancé', icon: SlidersHorizontal },
 ];
+
+/** Anciens liens (?focus=...) : section parente et bloc à afficher. */
+const FOCUS_MAP: Record<string, { section: SectionId; target: string }> = {
+  identite: { section: 'compte', target: 'settings-identite' },
+  compte: { section: 'compte', target: 'settings-compte' },
+  presentation: { section: 'compte', target: 'settings-presentation' },
+  notifications: { section: 'compte', target: 'settings-notifications' },
+  connexions: { section: 'connexions', target: 'settings-connexions' },
+  ia: { section: 'connexions', target: 'settings-ia' },
+  finary: { section: 'connexions', target: 'settings-finary' },
+  n8n: { section: 'connexions', target: 'settings-n8n' },
+  apparence: { section: 'apparence', target: 'settings-apparence' },
+  donnees: { section: 'donnees', target: 'settings-donnees' },
+  stockage: { section: 'donnees', target: 'settings-stockage' },
+  avance: { section: 'avance', target: 'settings-avance' },
+  rss: { section: 'avance', target: 'settings-rss' },
+};
 
 const AI_STATUS_META: Record<AiStatus, { label: string; tone: BadgeTone; dot: string }> = {
   not_configured: { label: 'Non configurée', tone: 'neutral', dot: 'bg-muted/70' },
@@ -97,32 +101,72 @@ function estimateLocalStorageBytes(): number {
   }
 }
 
-function SettingsSection({
+function CollapsibleSection({
   id,
   icon: Icon,
   title,
   description,
+  open,
+  onToggle,
   children,
 }: {
   id: SectionId;
   icon: LucideIcon;
   title: string;
   description: string;
+  open: boolean;
+  onToggle: () => void;
   children: ReactNode;
 }) {
+  const panelId = `settings-${id}-panel`;
   return (
-    <section id={`settings-${id}`} className="card scroll-mt-24 p-4 sm:p-6">
-      <div className="flex items-start gap-3">
+    <section id={`settings-${id}`} className="card scroll-mt-24 overflow-hidden">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-controls={panelId}
+        className="flex w-full items-start gap-3 p-4 text-left transition-colors hover:bg-white/[0.02] focus-visible:ring-2 focus-visible:ring-accent/50 sm:p-6"
+      >
         <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/10 text-accent-bright">
           <Icon size={19} strokeWidth={1.8} aria-hidden="true" />
         </span>
-        <div className="min-w-0">
-          <h2 className="text-base font-semibold tracking-tight text-ink">{title}</h2>
-          <p className="mt-1 max-w-3xl text-xs leading-relaxed text-muted">{description}</p>
+        <span className="min-w-0 flex-1">
+          <span className="block text-base font-semibold tracking-tight text-ink">{title}</span>
+          <span className="mt-1 block max-w-3xl text-xs leading-relaxed text-muted">{description}</span>
+        </span>
+        <ChevronDown
+          size={18}
+          className={clsx('mt-1 shrink-0 text-muted transition-transform duration-200', open && 'rotate-180')}
+          aria-hidden="true"
+        />
+      </button>
+      {open && (
+        <div id={panelId} className="border-t border-border/60 px-4 py-5 sm:px-6 sm:py-6">
+          {children}
         </div>
-      </div>
-      <div className="mt-5">{children}</div>
+      )}
     </section>
+  );
+}
+
+function SubCard({
+  id,
+  title,
+  description,
+  children,
+}: {
+  id?: string;
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div id={id} className="scroll-mt-24 rounded-2xl border border-border/70 bg-white/[0.015] p-4 sm:p-5">
+      <h3 className="text-sm font-semibold tracking-tight text-ink">{title}</h3>
+      {description && <p className="mt-1 max-w-3xl text-xs leading-relaxed text-muted">{description}</p>}
+      <div className="mt-4">{children}</div>
+    </div>
   );
 }
 
@@ -164,7 +208,6 @@ export default function Settings() {
     resetAll,
     sessionActive,
     sessionExpired,
-    finaryAutoSync,
     toast,
   } = useApp();
   const [searchParams] = useSearchParams();
@@ -172,23 +215,39 @@ export default function Settings() {
   const reduceMotion = useReducedMotion();
 
   // -------------------------------------------------------------------------
-  // Navigation interne
+  // Navigation interne (sections repliables)
   // -------------------------------------------------------------------------
   const focusParam = searchParams.get('focus');
-  const [activeSection, setActiveSection] = useState<SectionId>('identite');
+  const [activeSection, setActiveSection] = useState<SectionId>('compte');
+  const [openSections, setOpenSections] = useState<Record<SectionId, boolean>>({
+    compte: true,
+    connexions: true,
+    apparence: true,
+    donnees: true,
+    avance: false,
+  });
 
-  const scrollToSection = (id: SectionId) => {
-    setActiveSection(id);
-    document.getElementById(`settings-${id}`)?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+  const toggleSection = (id: SectionId) => {
+    setOpenSections((previous) => ({ ...previous, [id]: !previous[id] }));
+  };
+
+  const goToBlock = (section: SectionId, targetId: string) => {
+    setOpenSections((previous) => (previous[section] ? previous : { ...previous, [section]: true }));
+    setActiveSection(section);
+    window.setTimeout(() => {
+      document.getElementById(targetId)?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+    }, 60);
   };
 
   useEffect(() => {
-    if (!focusParam || !SECTIONS.some((section) => section.id === focusParam)) return;
-    const target = focusParam as SectionId;
-    setActiveSection(target);
+    if (!focusParam) return;
+    const focus = FOCUS_MAP[focusParam];
+    if (!focus) return;
+    setOpenSections((previous) => (previous[focus.section] ? previous : { ...previous, [focus.section]: true }));
+    setActiveSection(focus.section);
     const timer = window.setTimeout(() => {
-      document.getElementById(`settings-${target}`)?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
-    }, 180);
+      document.getElementById(focus.target)?.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+    }, 200);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusParam]);
@@ -198,13 +257,9 @@ export default function Settings() {
     let frame = 0;
     const updateActive = () => {
       frame = 0;
-      const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
-      if (atBottom) {
-        setActiveSection(SECTIONS[SECTIONS.length - 1].id);
-        return;
-      }
       let current: SectionId = SECTIONS[0].id;
       for (const section of SECTIONS) {
+        if (!openSections[section.id]) continue;
         const element = document.getElementById(`settings-${section.id}`);
         if (element && element.getBoundingClientRect().top <= 150) current = section.id;
       }
@@ -222,7 +277,7 @@ export default function Settings() {
       window.removeEventListener('resize', onScroll);
       if (frame) window.cancelAnimationFrame(frame);
     };
-  }, []);
+  }, [openSections]);
 
   // -------------------------------------------------------------------------
   // Identité
@@ -424,9 +479,8 @@ export default function Settings() {
       setModelDraft(model);
       setTemperatureDraft(temperature);
       setAvailableModels(result.models);
-      let warning = '';
       if (result.models.length > 0 && !result.models.includes(model)) {
-        warning = `Connexion établie, mais le modèle « ${model} » n’apparaît pas dans la liste annoncée par le serveur (${result.models.length} modèle${result.models.length > 1 ? 's' : ''}). Vérifiez le nom exact.`;
+        const warning = `Connexion établie, mais le modèle « ${model} » n’apparaît pas dans la liste annoncée par le serveur (${result.models.length} modèle${result.models.length > 1 ? 's' : ''}). Vérifiez le nom exact.`;
         setAiError(warning);
         toast('Connexion au serveur IA réussie. Vérifiez toutefois le nom du modèle.', 'info');
       } else {
@@ -445,10 +499,18 @@ export default function Settings() {
     }
   };
 
-  // -------------------------------------------------------------------------
-  // Finary
+  const handleRemoveAi = () => {
+    setBaseUrlDraft('');
+    setModelDraft('');
+    setAiError('');
+    setAvailableModels([]);
+    updateAi({ baseUrl: '', model: '', status: 'not_configured', error: null, lastCheckedAt: null });
+    toast('Connexion IA effacée. Aucun modèle n’est configuré.', 'info');
+  };
+
   // -------------------------------------------------------------------------
   // Sécurité & présentation
+  // -------------------------------------------------------------------------
   const [pinDraft, setPinDraft] = useState('');
   const [pinError, setPinError] = useState('');
   const [pinSaving, setPinSaving] = useState(false);
@@ -490,6 +552,9 @@ export default function Settings() {
     navigate('/');
   };
 
+  // -------------------------------------------------------------------------
+  // Finary (URL du backend, rangée dans Avancé)
+  // -------------------------------------------------------------------------
   const [finaryDraft, setFinaryDraft] = useState(settings.finary.backendUrl);
   const [finaryError, setFinaryError] = useState('');
   useEffect(() => {
@@ -506,7 +571,7 @@ export default function Settings() {
     setFinaryError('');
     updateSettings({ finary: { backendUrl: url } });
     setFinaryDraft(url);
-    toast(url ? 'URL du backend Finary enregistrée. Ouvrez la page Finary pour vérifier la connexion.' : 'URL effacée. Connexion Finary non configurée.', 'success');
+    toast(url ? 'URL du backend Finary enregistrée. Vérifiez la connexion dans Connexions.' : 'URL effacée. Connexion Finary non configurée.', 'success');
   };
 
   // -------------------------------------------------------------------------
@@ -544,7 +609,7 @@ export default function Settings() {
 
   const handleExport = () => {
     try {
-      const payload = exportBackup();
+      const payload: BackupPayload = exportBackup();
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -612,7 +677,6 @@ export default function Settings() {
       setFinaryError('');
       setRssError('');
       setAvailableModels([]);
-      setActiveSection('identite');
       toast(`Toutes les données locales de ${settings.assistantName} ont été effacées de ce navigateur.`, 'success');
     } finally {
       setResetting(false);
@@ -680,13 +744,16 @@ export default function Settings() {
   );
   const totalRuns = useMemo(() => automations.reduce((sum, automation) => sum + automation.history.length, 0), [automations]);
 
+  const accent = settings.accent as AccentId;
+  const shareFinance = settings.ai.shareFinance !== false;
+
   return (
     <div className="space-y-8 sm:space-y-10">
       <PageHeader
         eyebrow="Configuration"
         icon={SettingsIcon}
         title="Paramètres"
-        subtitle={`Personnalisez l’identité, l’apparence et les connexions. Les réglages sont enregistrés dans ce navigateur ; aucune clé API n’est stockée dans ${settings.assistantName}.`}
+        subtitle={`Personnalisez votre compte, vos connexions, l’apparence et vos données. Les réglages sont enregistrés dans ce navigateur ; aucune clé API n’est stockée dans ${settings.assistantName}.`}
       />
 
       <div className="grid gap-5 lg:grid-cols-[220px_minmax(0,1fr)]">
@@ -699,8 +766,8 @@ export default function Settings() {
                 <button
                   key={section.id}
                   type="button"
-                  onClick={() => scrollToSection(section.id)}
-                  className={clsx('nav-item w-full justify-start text-left py-2 text-[13px] leading-snug', activeSection === section.id && 'nav-item-active')}
+                  onClick={() => goToBlock(section.id, `settings-${section.id}`)}
+                  className={clsx('nav-item w-full justify-start py-2 text-left text-[13px] leading-snug', activeSection === section.id && 'nav-item-active')}
                 >
                   <Icon size={16} strokeWidth={1.8} className="shrink-0" aria-hidden="true" />
                   {section.label}
@@ -710,76 +777,380 @@ export default function Settings() {
           </div>
         </nav>
 
-        <div className="min-w-0 space-y-7">
-          {/* Identité */}
-          <SettingsSection
-            id="identite"
+        <div className="min-w-0 space-y-5">
+          {/* ------------------------------------------------------------------ */}
+          {/* Compte                                                              */}
+          {/* ------------------------------------------------------------------ */}
+          <CollapsibleSection
+            id="compte"
             icon={UserRound}
-            title="Identité de l’assistant"
-            description="Le nom et la signature sont utilisés dans la barre latérale, la barre supérieure, l’onglet du navigateur, les conversations et les rappels. Modifiez-les ici, sans toucher au code."
+            title="Compte"
+            description="Identité de l’assistant, compte Google, sécurité et notifications."
+            open={openSections.compte}
+            onToggle={() => toggleSection('compte')}
           >
-            <form onSubmit={handleSaveIdentity} className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_260px]" noValidate>
-              <div className="space-y-4">
-                <div>
-                  <label htmlFor="settings-name" className="label">
-                    Nom de l’assistant *
-                  </label>
-                  <input id="settings-name" className="input" value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} maxLength={40} placeholder="Ex. Assistant" />
-                  <p className="mt-1.5 text-[11px] text-muted">40 caractères maximum.</p>
-                </div>
-                <div>
-                  <label htmlFor="settings-tagline" className="label">
-                    Signature / sous-titre *
-                  </label>
-                  <input id="settings-tagline" className="input" value={taglineDraft} onChange={(event) => setTaglineDraft(event.target.value)} maxLength={120} placeholder="Votre centre de contrôle personnel." />
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button type="submit" className="btn-primary" disabled={!identityValid || !identityChanged}>
-                    <Check size={16} aria-hidden="true" />
-                    Enregistrer l’identité
-                  </button>
-                  {identityChanged && (
-                    <button
-                      type="button"
-                      className="btn-ghost !text-xs"
-                      onClick={() => {
-                        setNameDraft(settings.assistantName);
-                        setTaglineDraft(settings.tagline);
-                      }}
-                    >
-                      Annuler
-                    </button>
-                  )}
-                  {!identityValid && <span className="text-xs text-negative">Le nom et la signature ne peuvent pas être vides.</span>}
-                </div>
-              </div>
+            <div className="space-y-5">
+              <SubCard
+                id="settings-identite"
+                title="Identité de l’assistant"
+                description="Le nom et la signature sont utilisés dans la barre latérale, la barre supérieure, l’onglet du navigateur, les conversations et les rappels."
+              >
+                <form onSubmit={handleSaveIdentity} className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_260px]" noValidate>
+                  <div className="space-y-4">
+                    <div>
+                      <label htmlFor="settings-name" className="label">
+                        Nom de l’assistant *
+                      </label>
+                      <input id="settings-name" className="input" value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} maxLength={40} placeholder="Ex. Assistant" />
+                      <p className="mt-1.5 text-[11px] text-muted">40 caractères maximum.</p>
+                    </div>
+                    <div>
+                      <label htmlFor="settings-tagline" className="label">
+                        Signature / sous-titre *
+                      </label>
+                      <input id="settings-tagline" className="input" value={taglineDraft} onChange={(event) => setTaglineDraft(event.target.value)} maxLength={120} placeholder="Votre centre de contrôle personnel." />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="submit" className="btn-primary" disabled={!identityValid || !identityChanged}>
+                        <Check size={16} aria-hidden="true" />
+                        Enregistrer l’identité
+                      </button>
+                      {identityChanged && (
+                        <button
+                          type="button"
+                          className="btn-ghost !text-xs"
+                          onClick={() => {
+                            setNameDraft(settings.assistantName);
+                            setTaglineDraft(settings.tagline);
+                          }}
+                        >
+                          Annuler
+                        </button>
+                      )}
+                      {!identityValid && <span className="text-xs text-negative">Le nom et la signature ne peuvent pas être vides.</span>}
+                    </div>
+                  </div>
 
-              <div className="rounded-2xl border border-border/70 bg-surface/60 p-4">
-                <p className="section-kicker">Aperçu</p>
-                <div className="mt-3 flex items-center gap-3">
-                  <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent-gradient text-sm font-bold text-white shadow-glow-sm">
-                    {(nameDraft.trim() || settings.assistantName).slice(0, 1).toUpperCase()}
-                  </span>
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold tracking-wide text-ink">{nameDraft.trim() || '—'}</p>
-                    <p className="mt-0.5 truncate text-[11px] text-muted">{taglineDraft.trim() || '—'}</p>
+                  <div className="rounded-2xl border border-border/70 bg-surface/60 p-4">
+                    <p className="section-kicker">Aperçu</p>
+                    <div className="mt-3 flex items-center gap-3">
+                      <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent-gradient text-sm font-bold text-white shadow-glow-sm">
+                        {(nameDraft.trim() || settings.assistantName).slice(0, 1).toUpperCase()}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold tracking-wide text-ink">{nameDraft.trim() || '—'}</p>
+                        <p className="mt-0.5 truncate text-[11px] text-muted">{taglineDraft.trim() || '—'}</p>
+                      </div>
+                    </div>
+                    <p className="mt-3 text-[11px] leading-relaxed text-muted/80">
+                      Le nom par défaut reste « {DEFAULT_SETTINGS.assistantName} ». L’identité est incluse dans les sauvegardes JSON.
+                    </p>
+                  </div>
+                </form>
+              </SubCard>
+
+              <SubCard
+                id="settings-compte"
+                title="Compte Google"
+                description="La connexion Google utilise Google Identity Services et le backend configuré dans Connexions → Finary. Le backend vérifie votre identité, puis renvoie un jeton de session valable 7 jours, gardé dans ce navigateur."
+              >
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs text-muted">Statut :</span>
+                    <Badge tone={googleSignedIn ? 'positive' : 'neutral'}>{googleSignedIn ? 'Connecté' : 'Non connecté'}</Badge>
+                    {googleBusy && <span className="text-[11px] text-muted">Connexion en cours…</span>}
+                  </div>
+
+                  {sessionExpired && !googleSignedIn && (
+                    <p className="rounded-xl border border-negative/25 bg-negative/[0.06] px-3.5 py-3 text-xs leading-relaxed text-red-100" role="alert">
+                      Session expirée ou refusée par le backend (401). Reconnectez-vous avec Google ci-dessous.
+                    </p>
+                  )}
+
+                  {googleConfig === null && !googleError && <p className="text-xs text-muted">Vérification de la connexion Google…</p>}
+
+                  {googleConfig && !googleConfig.enabled && (
+                    <p className="rounded-xl border border-border/70 bg-white/[0.025] px-3.5 py-3 text-xs leading-relaxed text-muted" role="status">
+                      {googleConfig.error ?? 'Connexion Google non configurée sur le backend.'}
+                    </p>
+                  )}
+
+                  {googleSignedIn ? (
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button type="button" className="btn-secondary" onClick={handleGoogleSignOut}>
+                        <LogOut size={16} aria-hidden="true" />
+                        Se déconnecter
+                      </button>
+                      <p className="text-[11px] leading-relaxed text-muted">La déconnexion efface le jeton de session. Pour vous reconnecter, utilisez le bouton Google.</p>
+                    </div>
+                  ) : (
+                    googleConfig?.enabled && (
+                      <div className="space-y-2">
+                        <div ref={googleButtonRef} className="min-h-[44px]" />
+                        <p className="text-[11px] leading-relaxed text-muted">Un seul compte Google est autorisé, celui défini par ALLOWED_EMAIL sur le backend.</p>
+                      </div>
+                    )
+                  )}
+
+                  {googleError && (
+                    <p className="break-words rounded-xl border border-negative/25 bg-negative/[0.06] px-3.5 py-3 text-xs leading-relaxed text-red-100" role="alert">
+                      {googleError}
+                    </p>
+                  )}
+
+                  <p className="text-[11px] leading-relaxed text-muted">
+                    Le jeton de session reste dans le stockage local de ce navigateur. Il est effacé à la déconnexion, à son expiration ou sur une réponse 401 du backend. Il n’est jamais inclus dans les sauvegardes JSON.
+                  </p>
+                </div>
+              </SubCard>
+
+              <SubCard
+                id="settings-presentation"
+                title="Sécurité & mode présentation"
+                description="Par défaut, l’application s’ouvre en mode présentation et ne montre votre espace complet qu’après saisie du code. Le code est stocké sous forme hachée dans ce navigateur."
+              >
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-border/70 bg-white/[0.025] p-4">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge tone={hasPin ? 'positive' : 'neutral'}>{hasPin ? 'Code de sortie défini' : 'Aucun code défini'}</Badge>
+                      {presentation && <Badge tone="info">Mode présentation actif</Badge>}
+                    </div>
+                    <form onSubmit={(event) => void handleSavePin(event)} className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end" noValidate>
+                      <div className="min-w-0 flex-1">
+                        <label htmlFor="settings-pin" className="label">
+                          {hasPin ? 'Nouveau code (4 à 64 caractères)' : 'Code de sortie (4 à 64 caractères)'}
+                        </label>
+                        <input
+                          id="settings-pin"
+                          type="password"
+                          autoComplete="new-password"
+                          className="input max-w-full font-mono tracking-[0.15em] sm:max-w-xs"
+                          value={pinDraft}
+                          onChange={(event) => setPinDraft(event.target.value.slice(0, 64))}
+                          placeholder="Code"
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button type="submit" className="btn-primary !py-2.5 !text-xs" disabled={pinSaving}>
+                          <Check size={15} aria-hidden="true" />
+                          {hasPin ? 'Changer le code' : 'Enregistrer le code'}
+                        </button>
+                        {hasPin && (
+                          <button type="button" className="btn-ghost !py-2.5 !text-xs" onClick={() => void handleRemovePin()} disabled={pinSaving}>
+                            Supprimer le code
+                          </button>
+                        )}
+                      </div>
+                    </form>
+                    {pinError && (
+                      <p className="mt-2 text-xs text-negative" role="alert">
+                        {pinError}
+                      </p>
+                    )}
+                    <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                      Dès qu’un code est défini, chaque nouvelle session (nouvel onglet ou navigateur rouvert) démarre en mode présentation : seul ce code déverrouille votre espace pour la session en cours. Il ne protège pas les données si quelqu’un ouvre les outils du navigateur : pour une vraie sécurité, une authentification côté serveur est nécessaire.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-white/[0.025] p-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <p className="text-[13px] font-medium text-ink">Mode présentation</p>
+                      <p className="mt-1 max-w-xl text-[11px] leading-relaxed text-muted">
+                        Verrouille immédiatement votre espace et l’affiche en lecture seule : plus aucune modification n’est enregistrée et la synchronisation Finary ne s’exécute plus. Définissez d’abord un code si ce n’est pas déjà fait.
+                      </p>
+                    </div>
+                    <button type="button" className="btn-secondary shrink-0 !py-2 !text-xs" onClick={handleStartPresentation} disabled={presentation}>
+                      <Presentation size={14} aria-hidden="true" />
+                      {presentation ? 'Mode présentation actif' : 'Activer le mode présentation'}
+                    </button>
                   </div>
                 </div>
-                <p className="mt-3 text-[11px] leading-relaxed text-muted/80">
-                  Le nom par défaut reste « {DEFAULT_SETTINGS.assistantName} ». L’identité est incluse dans les sauvegardes JSON.
+              </SubCard>
+
+              <SubCard
+                id="settings-notifications"
+                title="Notifications"
+                description="Les notifications internes (cloche en haut de page) sont toujours actives : tâches en retard, rendez-vous du jour, mode démonstration, erreurs. Les notifications navigateur ajoutent les rappels de l’agenda."
+              >
+                <div className="space-y-4">
+                  <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-white/[0.025] p-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <p className="text-[13px] font-medium text-ink">Rappels de l’agenda par notification navigateur</p>
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                        Autorisation du navigateur : <span className="font-medium text-ink">{permissionLabel}</span>. Les rappels ne s’affichent que lorsque l’application est ouverte dans un onglet.
+                      </p>
+                      {permission === 'denied' && (
+                        <p className="mt-1 text-[11px] leading-relaxed text-amber-300/90">Autorisez les notifications pour ce site dans les réglages du navigateur, puis revenez ici.</p>
+                      )}
+                      {permission === 'unsupported' && <p className="mt-1 text-[11px] leading-relaxed text-amber-300/90">Ce navigateur ne prend pas en charge les notifications système.</p>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleBrowserNotifications()}
+                      disabled={permission === 'unsupported' || permission === 'denied'}
+                      className={settings.notifications.browserEnabled ? 'btn-secondary shrink-0 !py-2 !text-xs' : 'btn-primary shrink-0 !py-2 !text-xs'}
+                    >
+                      <Bell size={14} aria-hidden="true" />
+                      {settings.notifications.browserEnabled ? 'Désactiver les rappels' : 'Activer les rappels'}
+                    </button>
+                  </div>
+                  <div className="rounded-xl border border-border/70 bg-white/[0.025] px-3.5 py-3 text-[11px] leading-relaxed text-muted">
+                    <p className="flex items-start gap-2">
+                      <ShieldCheck size={14} className="mt-0.5 shrink-0 text-positive" aria-hidden="true" />
+                      <span>
+                        <span className="font-medium text-ink/85">Notifications internes :</span> la cloche de la barre supérieure affiche les tâches à échéance dépassée ou du jour, les rendez-vous d’aujourd’hui, le mode démonstration, les erreurs de connexion IA et les flux RSS en erreur. Aucune donnée n’est envoyée à un service de notification externe.
+                      </span>
+                    </p>
+                  </div>
+                </div>
+              </SubCard>
+            </div>
+          </CollapsibleSection>
+
+          {/* ------------------------------------------------------------------ */}
+          {/* Connexions                                                          */}
+          {/* ------------------------------------------------------------------ */}
+          <CollapsibleSection
+            id="connexions"
+            icon={Link2}
+            title="Connexions"
+            description="IA, Finary et n8n : un état simple et l’action principale pour chaque connexion. Les réglages techniques sont dans la section Avancé."
+            open={openSections.connexions}
+            onToggle={() => toggleSection('connexions')}
+          >
+            <div id="settings-connexions" className="scroll-mt-24 space-y-5">
+              {/* IA */}
+              <div id="settings-ia" className="scroll-mt-24 rounded-2xl border border-border/70 bg-white/[0.015] p-4 sm:p-5">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/10 text-accent-bright">
+                      <BrainCircuit size={19} strokeWidth={1.8} aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-semibold tracking-tight text-ink">Connexion IA</h3>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <span
+                          className={clsx(
+                            'badge',
+                            aiMeta.tone === 'positive'
+                              ? 'border-positive/30 bg-positive/10 text-positive'
+                              : aiMeta.tone === 'warning'
+                                ? 'border-amber-400/30 bg-amber-400/10 text-amber-300'
+                                : aiMeta.tone === 'negative'
+                                  ? 'border-negative/30 bg-negative/10 text-negative'
+                                  : 'border-border bg-white/[0.04] text-muted',
+                          )}
+                        >
+                          <span className={clsx('h-1.5 w-1.5 rounded-full', aiMeta.dot)} aria-hidden="true" />
+                          {aiMeta.label}
+                        </span>
+                        <span className="text-[11px] text-muted">
+                          {settings.ai.model?.trim() ? settings.ai.model : 'Aucun modèle choisi'}
+                          {settings.ai.lastCheckedAt ? ` · dernier test : ${formatDateTime(settings.ai.lastCheckedAt)}` : ''}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" className="btn-primary !py-2 !text-xs" onClick={() => void handleTestAi()} disabled={testingAi}>
+                      {testingAi ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : <BrainCircuit size={14} aria-hidden="true" />}
+                      {testingAi ? 'Test en cours…' : 'Tester la connexion'}
+                    </button>
+                    {settings.ai.status !== 'not_configured' && (
+                      <button type="button" className="btn-ghost !py-2 !text-xs" onClick={handleRemoveAi}>
+                        Déconnecter
+                      </button>
+                    )}
+                    <button type="button" className="btn-secondary !py-2 !text-xs" onClick={() => goToBlock('avance', 'settings-avance-ia')}>
+                      <SlidersHorizontal size={14} aria-hidden="true" />
+                      Réglages avancés
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-4 flex flex-col gap-3 rounded-xl border border-border/70 bg-white/[0.025] p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <p className="text-[13px] font-medium text-ink">Partager mon patrimoine avec l’IA</p>
+                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
+                      Joint à chaque message, dans tous les modes, un résumé de votre patrimoine : totaux, principales positions, objectifs, opérations récentes et date de dernière synchronisation Finary.
+                    </p>
+                  </div>
+                  <Switch
+                    checked={shareFinance}
+                    onChange={() => updateAi({ shareFinance: !shareFinance })}
+                    label="Partager mon patrimoine avec l’IA"
+                  />
+                </div>
+
+                {aiError && (
+                  <p
+                    className={clsx(
+                      'mt-4 flex items-start gap-2 rounded-xl border px-3.5 py-3 text-xs leading-relaxed',
+                      settings.ai.status === 'connected' ? 'border-amber-400/25 bg-amber-400/[0.05] text-amber-100' : 'border-negative/25 bg-negative/[0.06] text-red-100',
+                    )}
+                    role="alert"
+                  >
+                    <span className="mt-0.5 shrink-0" aria-hidden="true">•</span>
+                    <span className="break-words">{aiError}</span>
+                  </p>
+                )}
+                {!aiError && settings.ai.error && settings.ai.status === 'error' && (
+                  <p className="mt-4 break-words rounded-xl border border-negative/25 bg-negative/[0.06] px-3.5 py-3 text-xs leading-relaxed text-red-100" role="alert">
+                    Dernière erreur enregistrée : {settings.ai.error}
+                  </p>
+                )}
+                <p className="mt-3 text-[11px] leading-relaxed text-muted">
+                  {settings.assistantName} n’affiche jamais de réponse simulée : sans point de terminaison valide, l’assistant reste inactif. L’URL, le jeton, le modèle et la température se règlent dans Avancé.
                 </p>
               </div>
-            </form>
-          </SettingsSection>
 
-          {/* Apparence */}
-          <SettingsSection
+              {/* Finary */}
+              <div id="settings-finary" className="scroll-mt-24 rounded-2xl border border-border/70 bg-white/[0.015] p-4 sm:p-5">
+                <FinarySettings />
+              </div>
+
+              {/* n8n */}
+              <div id="settings-n8n" className="scroll-mt-24 rounded-2xl border border-border/70 bg-white/[0.015] p-4 sm:p-5">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/10 text-accent-bright">
+                      <Zap size={19} strokeWidth={1.8} aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-semibold tracking-tight text-ink">Connexion n8n</h3>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <Badge tone={automations.length > 0 ? 'positive' : 'neutral'}>
+                          {automations.length > 0 ? 'Configurée' : 'Non configurée'}
+                        </Badge>
+                        <span className="text-[11px] text-muted">
+                          {automations.length} automatisation{automations.length > 1 ? 's' : ''} · {totalRuns} exécution{totalRuns > 1 ? 's' : ''}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <Link to="/automatisations" className="btn-secondary shrink-0 !py-2 !text-xs">
+                    Gérer les automatisations
+                  </Link>
+                </div>
+                <p className="mt-3 text-[11px] leading-relaxed text-muted">
+                  Les automatisations de {settings.assistantName} appellent les webhooks de vos workflows n8n. Aucune clé API n8n n’est stockée dans le navigateur. Ajoutez l’URL d’un nœud Webhook n8n dans Automatisations ; aucune automatisation n’est simulée.
+                </p>
+              </div>
+            </div>
+          </CollapsibleSection>
+
+          {/* ------------------------------------------------------------------ */}
+          {/* Apparence                                                           */}
+          {/* ------------------------------------------------------------------ */}
+          <CollapsibleSection
             id="apparence"
             icon={Palette}
             title="Apparence"
             description="Thème sombre Cramoisi par défaut, avec une couleur secondaire au choix. Les changements s’appliquent immédiatement et sont enregistrés dans ce navigateur."
+            open={openSections.apparence}
+            onToggle={() => toggleSection('apparence')}
           >
-            <div className="space-y-5">
+            <div id="settings-apparence" className="scroll-mt-24 space-y-5">
               <div>
                 <p className="label">Couleur d’accentuation</p>
                 <p className="mb-3 text-[11px] leading-relaxed text-muted">Le thème Cramoisi est appliqué par défaut. Choisissez une couleur personnalisée pour l’accentuer : elle s’applique immédiatement à toute l’interface.</p>
@@ -790,10 +1161,10 @@ export default function Settings() {
                       updateSettings({ accent: 'cramoisi' });
                       toast('Thème « Cramoisi » appliqué.', 'success');
                     }}
-                    aria-pressed={settings.accent === 'cramoisi'}
+                    aria-pressed={accent === 'cramoisi'}
                     className={clsx(
                       'flex items-center gap-3 rounded-xl border p-3 text-left transition-all focus-visible:ring-2 focus-visible:ring-accent/50',
-                      settings.accent === 'cramoisi' ? 'border-accent/60 bg-accent/[0.08] shadow-glow-sm' : 'border-border bg-white/[0.02] hover:border-accent/35',
+                      accent === 'cramoisi' ? 'border-accent/60 bg-accent/[0.08] shadow-glow-sm' : 'border-border bg-white/[0.02] hover:border-accent/35',
                     )}
                   >
                     <span
@@ -801,7 +1172,7 @@ export default function Settings() {
                       style={{ background: `linear-gradient(135deg, rgb(${ACCENTS.cramoisi.dark}) 0%, rgb(${ACCENTS.cramoisi.accent}) 55%, rgb(${ACCENTS.cramoisi.bright}) 100%)` }}
                       aria-hidden="true"
                     >
-                      {settings.accent === 'cramoisi' && <Check size={15} className="text-white" />}
+                      {accent === 'cramoisi' && <Check size={15} className="text-white" />}
                     </span>
                     <span className="min-w-0">
                       <span className="block truncate text-[13px] font-medium text-ink">{ACCENTS.cramoisi.label}</span>
@@ -811,7 +1182,7 @@ export default function Settings() {
                   <label
                     className={clsx(
                       'relative flex cursor-pointer items-center gap-3 overflow-hidden rounded-xl border p-3 text-left transition-all focus-within:ring-2 focus-within:ring-accent/50',
-                      settings.accent === 'custom' ? 'border-accent/60 bg-accent/[0.08] shadow-glow-sm' : 'border-border bg-white/[0.02] hover:border-accent/35',
+                      accent === 'custom' ? 'border-accent/60 bg-accent/[0.08] shadow-glow-sm' : 'border-border bg-white/[0.02] hover:border-accent/35',
                     )}
                   >
                     <input
@@ -820,7 +1191,7 @@ export default function Settings() {
                       onChange={(event) => updateSettings({ accent: 'custom', customAccent: event.target.value })}
                       onClick={() => {
                         // Un simple clic sur la carte applique la couleur déjà enregistrée.
-                        if (settings.accent !== 'custom') updateSettings({ accent: 'custom' });
+                        if (accent !== 'custom') updateSettings({ accent: 'custom' });
                       }}
                       className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
                       aria-label="Choisir une couleur personnalisée"
@@ -830,14 +1201,14 @@ export default function Settings() {
                       style={{ backgroundColor: settings.customAccent }}
                       aria-hidden="true"
                     >
-                      {settings.accent === 'custom' && (
+                      {accent === 'custom' && (
                         <Check size={15} className="text-white [filter:drop-shadow(0_1px_1px_rgba(0,0,0,0.55))]" />
                       )}
                     </span>
                     <span className="pointer-events-none min-w-0">
                       <span className="block truncate text-[13px] font-medium text-ink">Couleur personnalisée</span>
                       <span className="mt-0.5 block font-mono text-[10px] text-muted">
-                        {settings.accent === 'custom' ? settings.customAccent.toUpperCase() : 'Choisir une couleur…'}
+                        {accent === 'custom' ? settings.customAccent.toUpperCase() : 'Choisir une couleur…'}
                       </span>
                     </span>
                   </label>
@@ -877,639 +1248,412 @@ export default function Settings() {
                 </div>
               </div>
             </div>
-          </SettingsSection>
+          </CollapsibleSection>
 
-          {/* Sécurité & présentation */}
-          <SettingsSection
-            id="presentation"
-            icon={Lock}
-            title="Sécurité & mode présentation"
-            description="Par défaut, l’application s’ouvre en mode présentation et ne montre votre espace complet qu’après saisie du code. Le code est stocké sous forme hachée dans ce navigateur."
+          {/* ------------------------------------------------------------------ */}
+          {/* Données                                                             */}
+          {/* ------------------------------------------------------------------ */}
+          <CollapsibleSection
+            id="donnees"
+            icon={Database}
+            title="Données"
+            description="Exportez, importez ou effacez les données stockées dans ce navigateur, et consultez leur volume."
+            open={openSections.donnees}
+            onToggle={() => toggleSection('donnees')}
           >
-            <div className="space-y-4">
-              <div className="rounded-xl border border-border/70 bg-white/[0.025] p-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone={hasPin ? 'positive' : 'neutral'}>{hasPin ? 'Code de sortie défini' : 'Aucun code défini'}</Badge>
-                  {presentation && <Badge tone="info">Mode présentation actif</Badge>}
+            <div className="space-y-5">
+              <SubCard
+                id="settings-donnees"
+                title="Données & sauvegarde"
+                description="Les sauvegardes JSON contiennent les préférences, finances, agenda, conversations, actualités et automatisations ; les documents binaires n’y sont pas inclus."
+              >
+                <div className="space-y-4">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="rounded-xl border border-border/70 bg-white/[0.025] p-4">
+                      <p className="text-[13px] font-medium text-ink">Exporter mes données</p>
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted">Télécharge un fichier JSON lisible. Les URL de webhooks peuvent contenir des jetons secrets : conservez ce fichier en lieu sûr.</p>
+                      <button type="button" className="btn-primary mt-3 !py-2 !text-xs" onClick={handleExport}>
+                        <Download size={14} aria-hidden="true" />
+                        Exporter la sauvegarde JSON
+                      </button>
+                    </div>
+                    <div className="rounded-xl border border-border/70 bg-white/[0.025] p-4">
+                      <p className="text-[13px] font-medium text-ink">Importer une sauvegarde</p>
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted">Remplace toutes les données de l’application dans ce navigateur (hors documents). Une confirmation est demandée avant de continuer.</p>
+                      <input
+                        ref={importInputRef}
+                        type="file"
+                        accept="application/json,.json"
+                        className="hidden"
+                        onChange={(event) => void handleImportFile(event.target.files?.[0] ?? null)}
+                        aria-hidden="true"
+                        tabIndex={-1}
+                      />
+                      <button type="button" className="btn-secondary mt-3 !py-2 !text-xs" onClick={() => importInputRef.current?.click()}>
+                        <Upload size={14} aria-hidden="true" />
+                        Choisir un fichier de sauvegarde
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-negative/25 bg-negative/[0.045] p-4">
+                    <p className="text-[13px] font-medium text-ink">Zone sensible</p>
+                    <p className="mt-1 max-w-2xl text-[11px] leading-relaxed text-muted">
+                      Efface toutes les données de l’application dans ce navigateur : finances, agenda, conversations, actualités, automatisations, documents et préférences. Sans sauvegarde préalable, cette suppression est définitive.
+                    </p>
+                    <button type="button" className="btn-danger mt-3 !py-2 !text-xs" onClick={() => setConfirmResetOpen(true)}>
+                      <Trash2 size={14} aria-hidden="true" />
+                      Effacer toutes les données locales
+                    </button>
+                  </div>
+
+                  <div className="space-y-2 rounded-xl border border-border/70 bg-white/[0.025] p-3.5 text-[11px] leading-relaxed text-muted">
+                    <p className="flex items-start gap-2">
+                      <ShieldCheck size={14} className="mt-0.5 shrink-0 text-positive" aria-hidden="true" />
+                      <span>
+                        <span className="font-medium text-ink/85">Confidentialité :</span> avant toute connexion à un backend, l’application ne stocke que vos préférences et les données que vous saisissez, dans le stockage local de ce navigateur. Aucune donnée financière personnelle n’est incluse dans le code public, aucun mot de passe n’est demandé et aucun faux système de connexion n’existe.
+                      </span>
+                    </p>
+                    <p className="flex items-start gap-2">
+                      <Database size={14} className="mt-0.5 shrink-0 text-accent-bright" aria-hidden="true" />
+                      <span>
+                        <span className="font-medium text-ink/85">Limites du stockage local :</span> les données sont liées à ce navigateur et à cet appareil. Elles disparaissent si vous videz les données du site, changez d’appareil ou utilisez la navigation privée. Exportez régulièrement une sauvegarde.
+                      </span>
+                    </p>
+                  </div>
                 </div>
-                <form onSubmit={(event) => void handleSavePin(event)} className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end" noValidate>
-                  <div className="flex-1">
-                    <label htmlFor="settings-pin" className="label">
-                      {hasPin ? 'Nouveau code (4 à 64 caractères)' : 'Code de sortie (4 à 64 caractères)'}
+              </SubCard>
+
+              <SubCard id="settings-stockage" title="Stockage local" description={`Aperçu de ce que ${settings.assistantName} conserve dans ce navigateur.`}>
+                <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                  <div className="card-flat p-3.5">
+                    <dt className="section-kicker">Données de l’application (localStorage)</dt>
+                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">{formatBytes(storageBytes)}</dd>
+                    <dd className="mt-0.5 text-[11px] text-muted">Estimation : le quota varie selon le navigateur (souvent 5 à 10 Mo).</dd>
+                  </div>
+                  <div className="card-flat p-3.5">
+                    <dt className="section-kicker">Finances</dt>
+                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
+                      {finance.holdings.length} actif{finance.holdings.length > 1 ? 's' : ''} · {finance.liabilities.length} crédit{finance.liabilities.length > 1 ? 's' : ''}
+                    </dd>
+                    <dd className="mt-0.5 text-[11px] text-muted">
+                      {finance.snapshots.length} relevé{finance.snapshots.length > 1 ? 's' : ''} · {finance.transactions.length} opération{finance.transactions.length > 1 ? 's' : ''}
+                      {finance.demoMode ? ' · mode démonstration actif' : ''}
+                    </dd>
+                  </div>
+                  <div className="card-flat p-3.5">
+                    <dt className="section-kicker">Organisation</dt>
+                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
+                      {events.length} rendez-vous · {tasks.length} tâche{tasks.length > 1 ? 's' : ''}
+                    </dd>
+                    <dd className="mt-0.5 text-[11px] text-muted">Agenda et tâches enregistrés localement.</dd>
+                  </div>
+                  <div className="card-flat p-3.5">
+                    <dt className="section-kicker">Assistant</dt>
+                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">{conversations.length} conversation{conversations.length > 1 ? 's' : ''}</dd>
+                    <dd className="mt-0.5 text-[11px] text-muted">Les messages sont conservés même sans modèle connecté.</dd>
+                  </div>
+                  <div className="card-flat p-3.5">
+                    <dt className="section-kicker">Actualités</dt>
+                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
+                      {news.items.length} article{news.items.length > 1 ? 's' : ''} · {news.sources.length} source{news.sources.length > 1 ? 's' : ''}
+                    </dd>
+                    <dd className="mt-0.5 text-[11px] text-muted">Cache local des flux chargés.</dd>
+                  </div>
+                  <div className="card-flat p-3.5">
+                    <dt className="section-kicker">Automatisations</dt>
+                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
+                      {automations.length} workflow{automations.length > 1 ? 's' : ''} · {totalRuns} exécution{totalRuns > 1 ? 's' : ''}
+                    </dd>
+                    <dd className="mt-0.5 text-[11px] text-muted">40 dernières exécutions conservées par automatisation.</dd>
+                  </div>
+                </dl>
+                <p className="mt-4 text-[11px] leading-relaxed text-muted/75">
+                  Les anciens fichiers importés, s’il en reste dans IndexedDB, ne figurent pas dans cette estimation.
+                </p>
+              </SubCard>
+            </div>
+          </CollapsibleSection>
+
+          {/* ------------------------------------------------------------------ */}
+          {/* Avancé (fermé par défaut)                                           */}
+          {/* ------------------------------------------------------------------ */}
+          <CollapsibleSection
+            id="avance"
+            icon={SlidersHorizontal}
+            title="Avancé"
+            description="Réglages techniques : URL et jeton du backend IA, modèle, température, URL du backend Finary et proxy RSS. Fermé par défaut."
+            open={openSections.avance}
+            onToggle={() => toggleSection('avance')}
+          >
+            <div id="settings-avance" className="scroll-mt-24 space-y-5">
+              <SubCard
+                id="settings-avance-ia"
+                title="Connexion IA (technique)"
+                description="Connectez Ollama ou un backend personnel compatible OpenAI. L’état et l’action principale restent dans Connexions."
+              >
+                <form onSubmit={handleSaveAi} className="space-y-4" noValidate>
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="sm:col-span-2">
+                      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                        <label htmlFor="settings-ai-url" className="label !mb-0">
+                          URL du point de terminaison (compatible OpenAI)
+                        </label>
+                        <button
+                          type="button"
+                          className="btn-ghost !px-2 !py-1 !text-[11px]"
+                          onClick={() => {
+                            setBaseUrlDraft('http://localhost:11434/v1');
+                            setAiError('');
+                            toast('URL locale Ollama renseignée. Ajoutez le nom exact du modèle, puis testez la connexion.', 'info');
+                          }}
+                        >
+                          Utiliser Ollama en local
+                        </button>
+                      </div>
+                      <input
+                        id="settings-ai-url"
+                        type="url"
+                        className="input font-mono !text-[12px]"
+                        value={baseUrlDraft}
+                        onChange={(event) => setBaseUrlDraft(event.target.value)}
+                        placeholder="http://localhost:11434/v1 ou https://mon-backend.exemple.fr/v1"
+                        spellCheck={false}
+                        autoComplete="off"
+                      />
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                        Routes appelées : <code className="font-mono text-ink/80">GET /models</code> pour le test et <code className="font-mono text-ink/80">POST /chat/completions</code> pour les messages. Aucun slash final n’est nécessaire.
+                      </p>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label htmlFor="settings-ai-token" className="label">
+                        Jeton d’accès du backend — {sessionActive ? 'facultatif (session Google active)' : 'facultatif'}
+                      </label>
+                      <input
+                        id="settings-ai-token"
+                        type="password"
+                        className="input font-mono !text-[12px]"
+                        value={backendTokenDraft}
+                        onChange={(event) => setBackendTokenDraft(event.target.value)}
+                        placeholder="Jeton défini dans AGENT_IA_TOKEN sur le backend"
+                        spellCheck={false}
+                        autoComplete="off"
+                      />
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                        {sessionActive
+                          ? 'Votre session Google est active : ce jeton est facultatif, laissez le champ vide. Il ne sert qu’en secours (AGENT_IA_TOKEN).'
+                          : 'Nécessaire pour un backend protégé (Cloud Run) sans session Google. Le jeton reste uniquement dans cet onglet et disparaît à sa fermeture. Il est envoyé à votre backend, jamais à Gemini.'}
+                      </p>
+                    </div>
+                    <div>
+                      <label htmlFor="settings-ai-model" className="label">
+                        Modèle
+                      </label>
+                      <input
+                        id="settings-ai-model"
+                        className="input font-mono !text-[12px]"
+                        value={modelDraft}
+                        onChange={(event) => setModelDraft(event.target.value)}
+                        placeholder="Ex. llama3.1:8b, qwen2.5:7b"
+                        list="ai-model-options"
+                        spellCheck={false}
+                        autoComplete="off"
+                      />
+                      <datalist id="ai-model-options">
+                        {availableModels.map((model) => (
+                          <option key={model} value={model} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label htmlFor="settings-ai-temp" className="label">
+                        Température : <span className="tabular normal-case tracking-normal text-ink">{Number(temperatureDraft).toFixed(1)}</span>
+                      </label>
+                      <input
+                        id="settings-ai-temp"
+                        type="range"
+                        min={0}
+                        max={2}
+                        step={0.1}
+                        value={temperatureDraft}
+                        onChange={(event) => setTemperatureDraft(Number(event.target.value))}
+                        className="mt-2.5 w-full"
+                        style={{ accentColor: 'rgb(var(--accent-bright))' }}
+                      />
+                      <div className="mt-1 flex justify-between text-[10px] text-muted/70">
+                        <span>0 · factuel</span>
+                        <span>2 · créatif</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {availableModels.length > 0 && (
+                    <div className="rounded-xl border border-border/70 bg-white/[0.025] p-3.5">
+                      <p className="section-kicker">Modèles annoncés par le serveur ({availableModels.length})</p>
+                      <div className="mt-2 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                        {availableModels.map((model) => (
+                          <button
+                            key={model}
+                            type="button"
+                            onClick={() => setModelDraft(model)}
+                            className={clsx('chip !px-2.5 !py-1 !text-[11px]', modelDraft === model && 'chip-active')}
+                            title="Utiliser ce modèle"
+                          >
+                            {model}
+                          </button>
+                        ))}
+                      </div>
+                      <p className="mt-2 text-[10px] text-muted/70">Cliquez sur un modèle pour le reporter dans le champ, puis enregistrez.</p>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="submit" className="btn-primary !py-2.5 !text-xs" disabled={testingAi}>
+                      <Check size={15} aria-hidden="true" />
+                      Enregistrer la connexion IA
+                    </button>
+                    <button type="button" className="btn-secondary !py-2.5 !text-xs" onClick={() => void handleTestAi()} disabled={testingAi}>
+                      {testingAi ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <BrainCircuit size={15} aria-hidden="true" />}
+                      {testingAi ? 'Test en cours…' : 'Tester la connexion'}
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5 rounded-xl border border-border/70 bg-white/[0.025] p-3.5 text-[11px] leading-relaxed text-muted">
+                    <p className="flex items-start gap-2">
+                      <KeyRound size={14} className="mt-0.5 shrink-0 text-accent-bright" aria-hidden="true" />
+                      <span>
+                        <span className="font-medium text-ink/85">Aucune clé API dans le navigateur.</span> {settings.assistantName} n’envoie que le contenu de vos messages, le prompt de mode, la date de l’appareil et, si le partage est activé, un résumé local de votre patrimoine. Un backend personnel doit exposer une route compatible OpenAI et garder les clés côté serveur.
+                      </span>
+                    </p>
+                    <p className="flex items-start gap-2">
+                      <ShieldCheck size={14} className="mt-0.5 shrink-0 text-accent-bright" aria-hidden="true" />
+                      <span>
+                        <span className="font-medium text-ink/85">Ollama en local :</span> lancez Ollama avec l’origine de l’application autorisée, par exemple <code className="font-mono text-ink/80">OLLAMA_ORIGINS=https://votre-compte.github.io</code>. Pour un backend personnel, n’exposez que les routes nécessaires et limitez les origines autorisées.
+                      </span>
+                    </p>
+                    <p className="flex items-start gap-2">
+                      <Link2 size={14} className="mt-0.5 shrink-0 text-accent-bright" aria-hidden="true" />
+                      <span>
+                        <span className="font-medium text-ink/85">Évolutions prévues :</span> outils MCP autorisés et orchestration n8n via un backend. Rien n’est simulé tant que ces connecteurs ne sont pas réellement disponibles.
+                      </span>
+                    </p>
+                  </div>
+                </form>
+              </SubCard>
+
+              <SubCard
+                title="Backend Finary (technique)"
+                description="Adresse de base sans slash final. Backend local fourni : lancez bun run backend sur votre ordinateur, puis utilisez http://localhost:8787."
+              >
+                <form onSubmit={handleSaveFinary} className="space-y-3.5" noValidate>
+                  <div>
+                    <label htmlFor="settings-finary-url" className="label">
+                      URL du backend Finary
                     </label>
                     <input
-                      id="settings-pin"
-                      type="password"
-                      autoComplete="new-password"
-                      className="input max-w-xs font-mono tracking-[0.15em]"
-                      value={pinDraft}
-                      onChange={(event) => setPinDraft(event.target.value.slice(0, 64))}
-                      placeholder="Code"
+                      id="settings-finary-url"
+                      type="url"
+                      className="input font-mono !text-[12px]"
+                      value={finaryDraft}
+                      onChange={(event) => setFinaryDraft(event.target.value)}
+                      placeholder="https://mon-backend.exemple.fr"
+                      spellCheck={false}
+                      autoComplete="off"
                     />
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                      Routes attendues : <code className="font-mono text-ink/80">GET /api/finary/status</code> et <code className="font-mono text-ink/80">POST /api/finary/sync</code>. Le contrat détaillé est dans le README.
+                    </p>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button type="submit" className="btn-primary !py-2.5 !text-xs" disabled={pinSaving}>
+                  {finaryError && (
+                    <p className="text-xs text-negative" role="alert">
+                      {finaryError}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="submit" className="btn-primary !py-2.5 !text-xs">
                       <Check size={15} aria-hidden="true" />
-                      {hasPin ? 'Changer le code' : 'Enregistrer le code'}
+                      Enregistrer l’URL
                     </button>
-                    {hasPin && (
-                      <button type="button" className="btn-ghost !py-2.5 !text-xs" onClick={() => void handleRemovePin()} disabled={pinSaving}>
-                        Supprimer le code
+                    {normalizeBackendUrl(settings.finary.backendUrl) && (
+                      <button
+                        type="button"
+                        className="btn-ghost !py-2.5 !text-xs"
+                        onClick={() => {
+                          setFinaryDraft('');
+                          setFinaryError('');
+                          updateSettings({ finary: { backendUrl: '' } });
+                          toast('URL du backend effacée. Connexion Finary non configurée.', 'info');
+                        }}
+                      >
+                        Effacer
+                      </button>
+                    )}
+                    <button type="button" className="btn-ghost !py-2.5 !text-xs" onClick={() => goToBlock('connexions', 'settings-finary')}>
+                      Voir l’état dans Connexions
+                    </button>
+                  </div>
+                </form>
+              </SubCard>
+
+              <SubCard
+                id="settings-rss"
+                title="Proxy RSS"
+                description="Les flux d’actualités sont normalement interrogés directement depuis votre navigateur. Certains sites bloquent cet accès (CORS) : indiquez ici un proxy qui relaie le flux."
+              >
+                <form onSubmit={handleSaveRss} className="space-y-3.5" noValidate>
+                  <div>
+                    <label htmlFor="settings-rss-proxy" className="label">
+                      URL du proxy RSS — facultative
+                    </label>
+                    <input
+                      id="settings-rss-proxy"
+                      type="url"
+                      className="input font-mono !text-[12px]"
+                      value={rssDraft}
+                      onChange={(event) => setRssDraft(event.target.value)}
+                      placeholder="https://mon-proxy.exemple.fr/?url={url}"
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
+                      Si l’URL contient <code className="font-mono text-ink/80">{'{url}'}</code>, l’application remplace ce paramètre par l’adresse du flux encodée. Sinon, il ajoute <code className="font-mono text-ink/80">?url=…</code> (ou <code className="font-mono text-ink/80">&amp;url=…</code>). Laissez vide pour interroger les flux directement. N’utilisez qu’un proxy de confiance : il voit les adresses des flux demandés.
+                    </p>
+                  </div>
+                  {rssError && (
+                    <p className="text-xs text-negative" role="alert">
+                      {rssError}
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="submit" className="btn-primary !py-2.5 !text-xs">
+                      <Check size={15} aria-hidden="true" />
+                      Enregistrer le proxy
+                    </button>
+                    {settings.rssProxyUrl && (
+                      <button
+                        type="button"
+                        className="btn-ghost !py-2.5 !text-xs"
+                        onClick={() => {
+                          setRssDraft('');
+                          setRssError('');
+                          updateSettings({ rssProxyUrl: '' });
+                          toast('Proxy RSS désactivé. Les flux seront interrogés directement.', 'info');
+                        }}
+                      >
+                        Désactiver le proxy
                       </button>
                     )}
                   </div>
                 </form>
-                {pinError && (
-                  <p className="mt-2 text-xs text-negative" role="alert">
-                    {pinError}
-                  </p>
-                )}
-                <p className="mt-2 text-[11px] leading-relaxed text-muted">
-                  Dès qu’un code est défini, chaque nouvelle session (nouvel onglet ou navigateur rouvert) démarre en mode présentation : seul ce code déverrouille votre espace pour la session en cours. Il ne protège pas les données si quelqu’un ouvre les outils du navigateur : pour une vraie sécurité, une authentification côté serveur est nécessaire.
-                </p>
-              </div>
-
-              <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-white/[0.025] p-4 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <p className="text-[13px] font-medium text-ink">Mode présentation</p>
-                  <p className="mt-1 max-w-xl text-[11px] leading-relaxed text-muted">
-                    Verrouille immédiatement votre espace et l’affiche en lecture seule : plus aucune modification n’est enregistrée et la synchronisation Finary ne s’exécute plus. Définissez d’abord un code si ce n’est pas déjà fait.
-                  </p>
-                </div>
-                <button type="button" className="btn-secondary shrink-0 !py-2 !text-xs" onClick={handleStartPresentation} disabled={presentation}>
-                  <Presentation size={14} aria-hidden="true" />
-                  {presentation ? 'Mode présentation actif' : 'Activer le mode présentation'}
-                </button>
-              </div>
+              </SubCard>
             </div>
-          </SettingsSection>
-
-          {/* Compte Google */}
-          <SettingsSection
-            id="compte"
-            icon={LogIn}
-            title="Compte Google"
-            description={`La connexion Google utilise Google Identity Services et le backend configuré dans Paramètres → Connexion Finary. Le backend vérifie votre identité, puis renvoie un jeton de session valable 7 jours, gardé dans ce navigateur.`}
-          >
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-muted">Statut :</span>
-                <Badge tone={googleSignedIn ? 'positive' : 'neutral'}>{googleSignedIn ? 'Connecté' : 'Non connecté'}</Badge>
-                {googleBusy && <span className="text-[11px] text-muted">Connexion en cours…</span>}
-              </div>
-
-              {sessionExpired && !googleSignedIn && (
-                <p className="rounded-xl border border-negative/25 bg-negative/[0.06] px-3.5 py-3 text-xs leading-relaxed text-red-100" role="alert">
-                  Session expirée ou refusée par le backend (401). Reconnectez-vous avec Google ci-dessous.
-                </p>
-              )}
-
-              {finaryAutoSync.status !== 'idle' && (
-                <p
-                  className={clsx(
-                    'rounded-xl border px-3.5 py-3 text-xs leading-relaxed',
-                    finaryAutoSync.status === 'error'
-                      ? 'border-negative/25 bg-negative/[0.06] text-red-100'
-                      : finaryAutoSync.status === 'skipped'
-                        ? 'border-amber-400/25 bg-amber-400/[0.05] text-amber-100'
-                        : 'border-border/70 bg-white/[0.025] text-muted',
-                  )}
-                  role="status"
-                >
-                  {finaryAutoSync.status === 'running'
-                    ? 'Synchronisation en cours…'
-                    : finaryAutoSync.status === 'done'
-                      ? `Dernière synchronisation : ${finaryAutoSync.lastSyncAt ? formatDateTime(finaryAutoSync.lastSyncAt) : 'date inconnue'}`
-                      : finaryAutoSync.status === 'skipped'
-                        ? `${finaryAutoSync.message ?? 'Synchronisation Finary ignorée.'}${finaryAutoSync.lastSyncAt ? ` Dernière synchronisation : ${formatDateTime(finaryAutoSync.lastSyncAt)}.` : ''}`
-                        : `Synchronisation impossible : ${finaryAutoSync.error ?? 'erreur inconnue'}${finaryAutoSync.lastSyncAt ? ` Dernière synchronisation : ${formatDateTime(finaryAutoSync.lastSyncAt)}.` : ''}`}
-                </p>
-              )}
-
-              {googleConfig === null && !googleError && (
-                <p className="text-xs text-muted">Vérification de la connexion Google…</p>
-              )}
-
-              {googleConfig && !googleConfig.enabled && (
-                <p className="rounded-xl border border-border/70 bg-white/[0.025] px-3.5 py-3 text-xs leading-relaxed text-muted" role="status">
-                  {(googleConfig.error ?? 'Connexion Google non configurée sur le backend.')}
-                </p>
-              )}
-
-              {googleSignedIn ? (
-                <div className="flex flex-wrap items-center gap-3">
-                  <button type="button" className="btn-secondary" onClick={handleGoogleSignOut}>
-                    <LogOut size={16} aria-hidden="true" />
-                    Se déconnecter
-                  </button>
-                  <p className="text-[11px] leading-relaxed text-muted">La déconnexion efface le jeton de session. Pour vous reconnecter, utilisez le bouton Google.</p>
-                </div>
-              ) : (
-                googleConfig?.enabled && (
-                  <div className="space-y-2">
-                    <div ref={googleButtonRef} className="min-h-[44px]" />
-                    <p className="text-[11px] leading-relaxed text-muted">
-                      Un seul compte Google est autorisé, celui défini par ALLOWED_EMAIL sur le backend.
-                    </p>
-                  </div>
-                )
-              )}
-
-              {googleError && (
-                <p className="break-words rounded-xl border border-negative/25 bg-negative/[0.06] px-3.5 py-3 text-xs leading-relaxed text-red-100" role="alert">
-                  {googleError}
-                </p>
-              )}
-
-              <p className="text-[11px] leading-relaxed text-muted">
-                Le jeton de session reste dans le stockage local de ce navigateur. Il est effacé à la déconnexion, à son expiration ou sur une réponse 401 du backend. Il n’est jamais inclus dans les sauvegardes JSON.
-              </p>
-            </div>
-          </SettingsSection>
-
-          {/* Connexion IA */}
-          <SettingsSection
-            id="ia"
-            icon={BrainCircuit}
-            title="Connexion IA"
-            description={`Connectez Ollama ou un backend personnel compatible OpenAI. ${settings.assistantName} n’affiche jamais de réponse simulée : sans point de terminaison valide, l’assistant reste inactif.`}
-          >
-            <form onSubmit={handleSaveAi} className="space-y-4" noValidate>
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-muted">Statut actuel :</span>
-                <span className={clsx('badge', aiMeta.tone === 'positive' ? 'border-positive/30 bg-positive/10 text-positive' : aiMeta.tone === 'warning' ? 'border-amber-400/30 bg-amber-400/10 text-amber-300' : aiMeta.tone === 'negative' ? 'border-negative/30 bg-negative/10 text-negative' : 'border-border bg-white/[0.04] text-muted')}>
-                  <span className={clsx('h-1.5 w-1.5 rounded-full', aiMeta.dot)} aria-hidden="true" />
-                  {aiMeta.label}
-                </span>
-                {settings.ai.lastCheckedAt && <span className="text-[11px] text-muted">Dernier test : {formatDateTime(settings.ai.lastCheckedAt)}</span>}
-              </div>
-
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="sm:col-span-2">
-                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
-                    <label htmlFor="settings-ai-url" className="label !mb-0">
-                      URL du point de terminaison (compatible OpenAI)
-                    </label>
-                    <button
-                      type="button"
-                      className="btn-ghost !px-2 !py-1 !text-[11px]"
-                      onClick={() => {
-                        setBaseUrlDraft('http://localhost:11434/v1');
-                        setAiError('');
-                        toast('URL locale Ollama renseignée. Ajoutez le nom exact du modèle, puis testez la connexion.', 'info');
-                      }}
-                    >
-                      Utiliser Ollama en local
-                    </button>
-                  </div>
-                  <input
-                    id="settings-ai-url"
-                    type="url"
-                    className="input font-mono !text-[12px]"
-                    value={baseUrlDraft}
-                    onChange={(event) => setBaseUrlDraft(event.target.value)}
-                    placeholder="http://localhost:11434/v1 ou https://mon-backend.exemple.fr/v1"
-                    spellCheck={false}
-                    autoComplete="off"
-                  />
-                  <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                    Routes appelées : <code className="font-mono text-ink/80">GET /models</code> pour le test et <code className="font-mono text-ink/80">POST /chat/completions</code> pour les messages. Aucun slash final n’est nécessaire.
-                  </p>
-                </div>
-                <div className="sm:col-span-2">
-                  <label htmlFor="settings-ai-token" className="label">
-                    Jeton d’accès du backend — {sessionActive ? 'facultatif (session Google active)' : 'facultatif'}
-                  </label>
-                  <input
-                    id="settings-ai-token"
-                    type="password"
-                    className="input font-mono !text-[12px]"
-                    value={backendTokenDraft}
-                    onChange={(event) => setBackendTokenDraft(event.target.value)}
-                    placeholder="Jeton défini dans AGENT_IA_TOKEN sur le backend"
-                    spellCheck={false}
-                    autoComplete="off"
-                  />
-                  <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                    {sessionActive
-                      ? 'Votre session Google est active : ce jeton est facultatif, laissez le champ vide. Il ne sert qu’en secours (AGENT_IA_TOKEN).'
-                      : 'Nécessaire pour un backend protégé (Cloud Run) sans session Google. Le jeton reste uniquement dans cet onglet et disparaît à sa fermeture. Il est envoyé à votre backend, jamais à Gemini.'}
-                  </p>
-                </div>
-                <div>
-                  <label htmlFor="settings-ai-model" className="label">
-                    Modèle
-                  </label>
-                  <input
-                    id="settings-ai-model"
-                    className="input font-mono !text-[12px]"
-                    value={modelDraft}
-                    onChange={(event) => setModelDraft(event.target.value)}
-                    placeholder="Ex. llama3.1:8b, qwen2.5:7b"
-                    list="ai-model-options"
-                    spellCheck={false}
-                    autoComplete="off"
-                  />
-                  <datalist id="ai-model-options">
-                    {availableModels.map((model) => (
-                      <option key={model} value={model} />
-                    ))}
-                  </datalist>
-                </div>
-                <div>
-                  <label htmlFor="settings-ai-temp" className="label">
-                    Température : <span className="tabular normal-case tracking-normal text-ink">{Number(temperatureDraft).toFixed(1)}</span>
-                  </label>
-                  <input
-                    id="settings-ai-temp"
-                    type="range"
-                    min={0}
-                    max={2}
-                    step={0.1}
-                    value={temperatureDraft}
-                    onChange={(event) => setTemperatureDraft(Number(event.target.value))}
-                    className="mt-2.5 w-full"
-                    style={{ accentColor: 'rgb(var(--accent-bright))' }}
-                  />
-                  <div className="mt-1 flex justify-between text-[10px] text-muted/70">
-                    <span>0 · factuel</span>
-                    <span>2 · créatif</span>
-                  </div>
-                </div>
-              </div>
-
-              {availableModels.length > 0 && (
-                <div className="rounded-xl border border-border/70 bg-white/[0.025] p-3.5">
-                  <p className="section-kicker">Modèles annoncés par le serveur ({availableModels.length})</p>
-                  <div className="mt-2 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-                    {availableModels.map((model) => (
-                      <button
-                        key={model}
-                        type="button"
-                        onClick={() => setModelDraft(model)}
-                        className={clsx('chip !px-2.5 !py-1 !text-[11px]', modelDraft === model && 'chip-active')}
-                        title="Utiliser ce modèle"
-                      >
-                        {model}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="mt-2 text-[10px] text-muted/70">Cliquez sur un modèle pour le reporter dans le champ, puis enregistrez.</p>
-                </div>
-              )}
-
-              {aiError && (
-                <p className={clsx('flex items-start gap-2 rounded-xl border px-3.5 py-3 text-xs leading-relaxed', settings.ai.status === 'connected' ? 'border-amber-400/25 bg-amber-400/[0.05] text-amber-100' : 'border-negative/25 bg-negative/[0.06] text-red-100')} role="alert">
-                  <span className="mt-0.5 shrink-0" aria-hidden="true">•</span>
-                  <span className="break-words">{aiError}</span>
-                </p>
-              )}
-              {!aiError && settings.ai.error && settings.ai.status === 'error' && (
-                <p className="break-words rounded-xl border border-negative/25 bg-negative/[0.06] px-3.5 py-3 text-xs leading-relaxed text-red-100" role="alert">
-                  Dernière erreur enregistrée : {settings.ai.error}
-                </p>
-              )}
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="submit" className="btn-primary" disabled={testingAi}>
-                  <Check size={16} aria-hidden="true" />
-                  Enregistrer la connexion IA
-                </button>
-                <button type="button" className="btn-secondary" onClick={() => void handleTestAi()} disabled={testingAi}>
-                  {testingAi ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <BrainCircuit size={16} aria-hidden="true" />}
-                  {testingAi ? 'Test en cours…' : 'Tester la connexion'}
-                </button>
-                {(settings.ai.status === 'connected' || settings.ai.status === 'error' || settings.ai.status === 'unverified') && (
-                  <button
-                    type="button"
-                    className="btn-ghost !text-xs"
-                    onClick={() => {
-                      setBaseUrlDraft('');
-                      setModelDraft('');
-                      setAiError('');
-                      setAvailableModels([]);
-                      updateAi({ baseUrl: '', model: '', status: 'not_configured', error: null, lastCheckedAt: null });
-                      toast('Connexion IA effacée. Aucun modèle n’est configuré.', 'info');
-                    }}
-                  >
-                    Déconnecter
-                  </button>
-                )}
-              </div>
-
-              <div className="space-y-2.5 rounded-xl border border-border/70 bg-white/[0.025] p-3.5 text-[11px] leading-relaxed text-muted">
-                <p className="flex items-start gap-2">
-                  <KeyRound size={14} className="mt-0.5 shrink-0 text-accent-bright" aria-hidden="true" />
-                  <span>
-                    <span className="font-medium text-ink/85">Aucune clé API dans le navigateur.</span> {settings.assistantName} n’envoie que le contenu de vos messages, le prompt de mode et, en mode Finance ou Personnel, un résumé local de vos données (voir la note sous les modes de chat). Un backend personnel doit exposer une route compatible OpenAI et garder les clés côté serveur.
-                  </span>
-                </p>
-                <p className="flex items-start gap-2">
-                  <ShieldCheck size={14} className="mt-0.5 shrink-0 text-accent-bright" aria-hidden="true" />
-                  <span>
-                    <span className="font-medium text-ink/85">Ollama en local :</span> lancez Ollama avec l’origine de l’application autorisée, par exemple <code className="font-mono text-ink/80">OLLAMA_ORIGINS=https://votre-compte.github.io</code>. Pour un backend personnel, n’exposez que les routes nécessaires et limitez les origines autorisées.
-                  </span>
-                </p>
-                <p className="flex items-start gap-2">
-                  <Link2 size={14} className="mt-0.5 shrink-0 text-accent-bright" aria-hidden="true" />
-                  <span>
-                    <span className="font-medium text-ink/85">Évolutions prévues :</span> outils MCP autorisés et orchestration n8n via un backend. Rien n’est simulé tant que ces connecteurs ne sont pas réellement disponibles.
-                  </span>
-                </p>
-              </div>
-            </form>
-          </SettingsSection>
-
-          {/* Finary */}
-          <SettingsSection
-            id="finary"
-            icon={Link2}
-            title="Connexion Finary"
-            description={`La synchronisation Finary passe par un backend sécurisé utilisant le connecteur MCP officiel, en lecture seule. Aucun mot de passe Finary n’est demandé dans ${settings.assistantName}.`}
-          >
-            <form onSubmit={handleSaveFinary} className="space-y-3.5" noValidate>
-              <div>
-                <label htmlFor="settings-finary-url" className="label">
-                  URL du backend Finary
-                </label>
-                <input
-                  id="settings-finary-url"
-                  type="url"
-                  className="input font-mono !text-[12px]"
-                  value={finaryDraft}
-                  onChange={(event) => setFinaryDraft(event.target.value)}
-                  placeholder="https://mon-backend.exemple.fr"
-                  spellCheck={false}
-                  autoComplete="off"
-                />
-                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                  Routes attendues : <code className="font-mono text-ink/80">GET /api/finary/status</code> et <code className="font-mono text-ink/80">POST /api/finary/sync</code>. Le contrat détaillé est dans le README.
-                </p>
-              </div>
-              {finaryError && (
-                <p className="text-xs text-negative" role="alert">
-                  {finaryError}
-                </p>
-              )}
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="submit" className="btn-primary !py-2.5 !text-xs">
-                  <Check size={15} aria-hidden="true" />
-                  Enregistrer l’URL
-                </button>
-                <Link to="/finary" className="btn-secondary !py-2.5 !text-xs">
-                  Ouvrir la page Finary
-                </Link>
-              </div>
-              <p className="text-xs text-muted">
-                État :{' '}
-                <span className="font-medium text-ink">
-                  {normalizeBackendUrl(settings.finary.backendUrl) ? 'backend renseigné — vérifiez la connexion sur la page Finary' : 'Connexion Finary non configurée.'}
-                </span>
-              </p>
-            </form>
-          </SettingsSection>
-
-          {/* n8n */}
-          <SettingsSection
-            id="n8n"
-            icon={Zap}
-            title="Connexion n8n"
-            description={`Les automatisations de ${settings.assistantName} appellent les webhooks de vos workflows n8n. Aucune clé API n8n n’est stockée dans le navigateur.`}
-          >
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="text-[13px] leading-relaxed text-muted">
-                <p>
-                  <span className="font-medium text-ink">{automations.length}</span> automatisation{automations.length > 1 ? 's' : ''} enregistrée{automations.length > 1 ? 's' : ''} ·{' '}
-                  <span className="font-medium text-ink">{totalRuns}</span> exécution{totalRuns > 1 ? 's' : ''} dans l’historique.
-                </p>
-                <p className="mt-1.5 text-xs">
-                  Ajoutez l’URL d’un nœud Webhook n8n dans Automatisations. Si n8n n’est pas encore configuré, aucune automatisation n’est simulée — vous pouvez en créer une à tout moment.
-                </p>
-              </div>
-              <Link to="/automatisations" className="btn-secondary shrink-0 !py-2 !text-xs">
-                Gérer les automatisations
-              </Link>
-            </div>
-          </SettingsSection>
-
-          {/* Proxy RSS */}
-          <SettingsSection
-            id="rss"
-            icon={Rss}
-            title="Proxy RSS"
-            description="Les flux d’actualités sont normalement interrogés directement depuis votre navigateur. Certains sites bloquent cet accès (CORS) : indiquez ici un proxy qui relaie le flux."
-          >
-            <form onSubmit={handleSaveRss} className="space-y-3.5" noValidate>
-              <div>
-                <label htmlFor="settings-rss-proxy" className="label">
-                  URL du proxy RSS — facultative
-                </label>
-                <input
-                  id="settings-rss-proxy"
-                  type="url"
-                  className="input font-mono !text-[12px]"
-                  value={rssDraft}
-                  onChange={(event) => setRssDraft(event.target.value)}
-                  placeholder="https://mon-proxy.exemple.fr/?url={url}"
-                  spellCheck={false}
-                  autoComplete="off"
-                />
-                <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                  Si l’URL contient <code className="font-mono text-ink/80">{'{url}'}</code>, l’application remplace ce paramètre par l’adresse du flux encodée. Sinon, il ajoute <code className="font-mono text-ink/80">?url=…</code> (ou <code className="font-mono text-ink/80">&amp;url=…</code>). Laissez vide pour interroger les flux directement. N’utilisez qu’un proxy de confiance : il voit les adresses des flux demandés.
-                </p>
-              </div>
-              {rssError && (
-                <p className="text-xs text-negative" role="alert">
-                  {rssError}
-                </p>
-              )}
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="submit" className="btn-primary !py-2.5 !text-xs">
-                  <Check size={15} aria-hidden="true" />
-                  Enregistrer le proxy
-                </button>
-                {settings.rssProxyUrl && (
-                  <button
-                    type="button"
-                    className="btn-ghost !text-xs"
-                    onClick={() => {
-                      setRssDraft('');
-                      setRssError('');
-                      updateSettings({ rssProxyUrl: '' });
-                      toast('Proxy RSS désactivé. Les flux seront interrogés directement.', 'info');
-                    }}
-                  >
-                    Désactiver le proxy
-                  </button>
-                )}
-              </div>
-            </form>
-          </SettingsSection>
-
-          {/* Données & sauvegarde */}
-          <SettingsSection
-            id="donnees"
-            icon={Database}
-            title="Données & sauvegarde"
-            description="Exportez, importez ou effacez les données stockées dans ce navigateur. Les sauvegardes JSON contiennent les préférences, finances, agenda, conversations, actualités et automatisations ; les documents binaires n’y sont pas inclus."
-          >
-            <div className="space-y-4">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-xl border border-border/70 bg-white/[0.025] p-4">
-                  <p className="text-[13px] font-medium text-ink">Exporter mes données</p>
-                  <p className="mt-1 text-[11px] leading-relaxed text-muted">Télécharge un fichier JSON lisible. Les URL de webhooks peuvent contenir des jetons secrets : conservez ce fichier en lieu sûr.</p>
-                  <button type="button" className="btn-primary mt-3 !py-2 !text-xs" onClick={handleExport}>
-                    <Download size={14} aria-hidden="true" />
-                    Exporter la sauvegarde JSON
-                  </button>
-                </div>
-                <div className="rounded-xl border border-border/70 bg-white/[0.025] p-4">
-                  <p className="text-[13px] font-medium text-ink">Importer une sauvegarde</p>
-                  <p className="mt-1 text-[11px] leading-relaxed text-muted">Remplace toutes les données de l’application dans ce navigateur (hors documents). Une confirmation est demandée avant de continuer.</p>
-                  <input
-                    ref={importInputRef}
-                    type="file"
-                    accept="application/json,.json"
-                    className="hidden"
-                    onChange={(event) => void handleImportFile(event.target.files?.[0] ?? null)}
-                    aria-hidden="true"
-                    tabIndex={-1}
-                  />
-                  <button type="button" className="btn-secondary mt-3 !py-2 !text-xs" onClick={() => importInputRef.current?.click()}>
-                    <Upload size={14} aria-hidden="true" />
-                    Choisir un fichier de sauvegarde
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-negative/25 bg-negative/[0.045] p-4">
-                <p className="text-[13px] font-medium text-ink">Zone sensible</p>
-                <p className="mt-1 max-w-2xl text-[11px] leading-relaxed text-muted">
-                  Efface toutes les données de l’application dans ce navigateur : finances, agenda, conversations, actualités, automatisations, documents et préférences. Sans sauvegarde préalable, cette suppression est définitive.
-                </p>
-                <button type="button" className="btn-danger mt-3 !py-2 !text-xs" onClick={() => setConfirmResetOpen(true)}>
-                  <Trash2 size={14} aria-hidden="true" />
-                  Effacer toutes les données locales
-                </button>
-              </div>
-
-              <div className="space-y-2 rounded-xl border border-border/70 bg-white/[0.025] p-3.5 text-[11px] leading-relaxed text-muted">
-                <p className="flex items-start gap-2">
-                  <ShieldCheck size={14} className="mt-0.5 shrink-0 text-positive" aria-hidden="true" />
-                  <span>
-                    <span className="font-medium text-ink/85">Confidentialité :</span> avant toute connexion à un backend, l’application ne stocke que vos préférences et les données que vous saisissez, dans le stockage local de ce navigateur. Aucune donnée financière personnelle n’est incluse dans le code public, aucun mot de passe n’est demandé et aucun faux système de connexion n’existe.
-                  </span>
-                </p>
-                <p className="flex items-start gap-2">
-                  <Database size={14} className="mt-0.5 shrink-0 text-accent-bright" aria-hidden="true" />
-                  <span>
-                    <span className="font-medium text-ink/85">Limites du stockage local :</span> les données sont liées à ce navigateur et à cet appareil. Elles disparaissent si vous videz les données du site, changez d’appareil ou utilisez la navigation privée. Exportez régulièrement une sauvegarde.
-                  </span>
-                </p>
-              </div>
-            </div>
-          </SettingsSection>
-
-          {/* Stockage */}
-          <SettingsSection
-            id="stockage"
-            icon={HardDrive}
-            title="Stockage local"
-            description={`Aperçu de ce que ${settings.assistantName} conserve dans ce navigateur.`}
-          >
-            <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              <div className="card-flat p-3.5">
-                <dt className="section-kicker">Données de l’application (localStorage)</dt>
-                <dd className="tabular mt-1.5 text-lg font-semibold text-ink">{formatBytes(storageBytes)}</dd>
-                <dd className="mt-0.5 text-[11px] text-muted">Estimation : le quota varie selon le navigateur (souvent 5 à 10 Mo).</dd>
-              </div>
-              <div className="card-flat p-3.5">
-                <dt className="section-kicker">Finances</dt>
-                <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
-                  {finance.holdings.length} actif{finance.holdings.length > 1 ? 's' : ''} · {finance.liabilities.length} crédit{finance.liabilities.length > 1 ? 's' : ''}
-                </dd>
-                <dd className="mt-0.5 text-[11px] text-muted">
-                  {finance.snapshots.length} relevé{finance.snapshots.length > 1 ? 's' : ''} · {finance.transactions.length} opération{finance.transactions.length > 1 ? 's' : ''}
-                  {finance.demoMode ? ' · mode démonstration actif' : ''}
-                </dd>
-              </div>
-              <div className="card-flat p-3.5">
-                <dt className="section-kicker">Organisation</dt>
-                <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
-                  {events.length} rendez-vous · {tasks.length} tâche{tasks.length > 1 ? 's' : ''}
-                </dd>
-                <dd className="mt-0.5 text-[11px] text-muted">Agenda et tâches enregistrés localement.</dd>
-              </div>
-              <div className="card-flat p-3.5">
-                <dt className="section-kicker">Assistant</dt>
-                <dd className="tabular mt-1.5 text-lg font-semibold text-ink">{conversations.length} conversation{conversations.length > 1 ? 's' : ''}</dd>
-                <dd className="mt-0.5 text-[11px] text-muted">Les messages sont conservés même sans modèle connecté.</dd>
-              </div>
-              <div className="card-flat p-3.5">
-                <dt className="section-kicker">Actualités</dt>
-                <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
-                  {news.items.length} article{news.items.length > 1 ? 's' : ''} · {news.sources.length} source{news.sources.length > 1 ? 's' : ''}
-                </dd>
-                <dd className="mt-0.5 text-[11px] text-muted">Cache local des flux chargés.</dd>
-              </div>
-              <div className="card-flat p-3.5">
-                <dt className="section-kicker">Automatisations</dt>
-                <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
-                  {automations.length} workflow{automations.length > 1 ? 's' : ''} · {totalRuns} exécution{totalRuns > 1 ? 's' : ''}
-                </dd>
-                <dd className="mt-0.5 text-[11px] text-muted">40 dernières exécutions conservées par automatisation.</dd>
-              </div>
-            </dl>
-            <p className="mt-4 text-[11px] leading-relaxed text-muted/75">
-              Les anciens fichiers importés, s’il en reste dans IndexedDB, ne figurent pas dans cette estimation.
-            </p>
-          </SettingsSection>
-
-          {/* Notifications */}
-          <SettingsSection
-            id="notifications"
-            icon={Bell}
-            title="Notifications"
-            description="Les notifications internes (cloche en haut de page) sont toujours actives : tâches en retard, rendez-vous du jour, mode démonstration, erreurs. Les notifications navigateur ajoutent les rappels de l’agenda."
-          >
-            <div className="space-y-4">
-              <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-white/[0.025] p-4 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <p className="text-[13px] font-medium text-ink">Rappels de l’agenda par notification navigateur</p>
-                  <p className="mt-1 text-[11px] leading-relaxed text-muted">
-                    Autorisation du navigateur : <span className="font-medium text-ink">{permissionLabel}</span>. Les rappels ne s’affichent que lorsque l’application est ouverte dans un onglet.
-                  </p>
-                  {permission === 'denied' && (
-                    <p className="mt-1 text-[11px] leading-relaxed text-amber-300/90">Autorisez les notifications pour ce site dans les réglages du navigateur, puis revenez ici.</p>
-                  )}
-                  {permission === 'unsupported' && <p className="mt-1 text-[11px] leading-relaxed text-amber-300/90">Ce navigateur ne prend pas en charge les notifications système.</p>}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void handleToggleBrowserNotifications()}
-                  disabled={permission === 'unsupported' || permission === 'denied'}
-                  className={settings.notifications.browserEnabled ? 'btn-secondary shrink-0 !py-2 !text-xs' : 'btn-primary shrink-0 !py-2 !text-xs'}
-                >
-                  <Bell size={14} aria-hidden="true" />
-                  {settings.notifications.browserEnabled ? 'Désactiver les rappels' : 'Activer les rappels'}
-                </button>
-              </div>
-              <div className="rounded-xl border border-border/70 bg-white/[0.025] px-3.5 py-3 text-[11px] leading-relaxed text-muted">
-                <p className="flex items-start gap-2">
-                  <ShieldCheck size={14} className="mt-0.5 shrink-0 text-positive" aria-hidden="true" />
-                  <span>
-                    <span className="font-medium text-ink/85">Notifications internes :</span> la cloche de la barre supérieure affiche les tâches à échéance dépassée ou du jour, les rendez-vous d’aujourd’hui, le mode démonstration, les erreurs de connexion IA et les flux RSS en erreur. Aucune donnée n’est envoyée à un service de notification externe.
-                  </span>
-                </p>
-              </div>
-            </div>
-          </SettingsSection>
+          </CollapsibleSection>
 
           <div className="flex flex-col gap-2 rounded-2xl border border-border/60 bg-white/[0.015] p-4 text-[11px] leading-relaxed text-muted sm:flex-row sm:items-center sm:justify-between">
             <p>
               {settings.assistantName} · version 1.0 · React, TypeScript, Vite, Tailwind CSS, Recharts. Hébergement statique compatible GitHub Pages.
             </p>
-            <button type="button" className="link-accent self-start text-[11px] sm:self-auto" onClick={() => scrollToSection('identite')}>
+            <button type="button" className="link-accent self-start text-[11px] sm:self-auto" onClick={() => goToBlock('compte', 'settings-compte')}>
               Retour en haut
             </button>
           </div>

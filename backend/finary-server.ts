@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createFirestoreBackend, type CloudStoreBackend } from './finary-store.ts';
 import { createSessionToken, isSessionSecretValid, verifyGoogleIdToken, verifySessionToken } from './google-auth.ts';
+import { prepareGeminiInput, type AiInputMessage } from './ai-limits.ts';
 
 // Cloud Run fournit PORT (8080 par défaut) et exige une écoute sur 0.0.0.0.
 const PORT = Number(process.env.PORT ?? process.env.FINARY_BACKEND_PORT ?? 8787);
@@ -64,8 +65,6 @@ const FREE_GEMINI_MODELS = new Set([
 ]);
 const AI_MAX_BODY_BYTES = 128 * 1024;
 const AI_MAX_MESSAGES = 24;
-const AI_MAX_MESSAGE_CHARS = 8000;
-const AI_MAX_INPUT_CHARS = 24000;
 const AI_MAX_OUTPUT_TOKENS = 2048;
 const UPSTREAM_TIMEOUT_MS = 25_000;
 const GEMINI_TIMEOUT_MS = 45_000;
@@ -316,7 +315,7 @@ async function handleGeminiChat(request: Request, origin: string | null): Promis
     return withOrigin(aiError('Le champ messages est obligatoire.', 400), origin);
   }
 
-  const rawMessages = (body.messages as ChatBodyMessage[])
+  const rawMessages: AiInputMessage[] = (body.messages as ChatBodyMessage[])
     .filter((item) => item && typeof item === 'object')
     .slice(-AI_MAX_MESSAGES)
     .map((item) => ({
@@ -327,20 +326,10 @@ async function handleGeminiChat(request: Request, origin: string | null): Promis
     return withOrigin(aiError('Aucun message à envoyer.', 400), origin);
   }
 
-  // Limite la taille totale envoyée à Gemini (contexte finance/personnel inclus).
-  let remainingChars = AI_MAX_INPUT_CHARS;
-  const systemParts: string[] = [];
-  const contents: GeminiContent[] = [];
-  for (const message of rawMessages) {
-    const clipped = message.content.slice(0, Math.min(AI_MAX_MESSAGE_CHARS, Math.max(0, remainingChars)));
-    if (!clipped) continue;
-    remainingChars -= clipped.length;
-    if (message.role === 'system') {
-      systemParts.push(clipped);
-    } else {
-      contents.push({ role: message.role === 'assistant' ? 'model' : 'user', parts: [{ text: clipped }] });
-    }
-  }
+  // Limites : système 20 000 caractères, total 40 000, dernier message et
+  // dernière question toujours conservés, historique du plus récent au plus ancien.
+  const prepared = prepareGeminiInput(rawMessages);
+  const contents: GeminiContent[] = prepared.contents;
   if (contents.length === 0) {
     return withOrigin(aiError('Message vide après troncature.', 400), origin);
   }
@@ -352,7 +341,7 @@ async function handleGeminiChat(request: Request, origin: string | null): Promis
     contents,
     generationConfig: { temperature, maxOutputTokens: AI_MAX_OUTPUT_TOKENS },
   };
-  if (systemParts.length > 0) payload.systemInstruction = { parts: [{ text: systemParts.join('\n\n') }] };
+  if (prepared.systemText) payload.systemInstruction = { parts: [{ text: prepared.systemText }] };
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
@@ -1610,7 +1599,7 @@ const server = Bun.serve({
         // obtenu via /api/finary/status (ouverture dans un nouvel onglet).
         const ticketOk = consumeAuthorizeTicket(url.searchParams.get('ticket'));
         if (!ticketOk && !isAuthorized(request)) {
-          return withCors(json({ error: 'Lien d’autorisation invalide ou expiré. Revenez sur la page Finary et réessayez.' }, 403));
+          return withCors(json({ error: 'Lien d’autorisation invalide ou expiré. Revenez dans Paramètres → Connexions → Finary et réessayez.' }, 403));
         }
         const target = await buildAuthorizeUrl();
         return Response.redirect(target, 302);
@@ -1624,7 +1613,7 @@ const server = Bun.serve({
         const code = url.searchParams.get('code');
         const state = url.searchParams.get('state');
         if (!code || !state || !pendingAuth.has(state)) {
-          return html('Connexion Finary impossible', 'Le paramètre de sécurité est manquant ou expiré. Recommencez depuis la page Finary de JARVIS.');
+          return html('Connexion Finary impossible', 'Le paramètre de sécurité est manquant ou expiré. Recommencez depuis Paramètres → Connexions → Finary dans JARVIS.');
         }
         const pending = pendingAuth.get(state);
         pendingAuth.delete(state);
@@ -1638,7 +1627,7 @@ const server = Bun.serve({
           } catch (saveErr) {
             return html('Connexion Finary impossible', saveErr instanceof Error ? saveErr.message : 'Écriture du stockage impossible.');
           }
-          return html('Connexion Finary réussie', 'L’accès en lecture seule est autorisé. Vous pouvez fermer cet onglet, puis cliquer sur « Vérifier le statut » dans JARVIS.');
+          return html('Connexion Finary réussie', 'L’accès en lecture seule est autorisé. Vous pouvez fermer cet onglet, puis cliquer sur « Vérifier le statut » dans Paramètres → Connexions → Finary.');
         } catch (err) {
           store.lastError = err instanceof Error ? err.message : 'Erreur inconnue';
           try {

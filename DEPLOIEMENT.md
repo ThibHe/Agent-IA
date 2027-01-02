@@ -120,9 +120,9 @@ curl -s -X POST "$URL/api/ai/chat/completions" \
 ```
 
 Puis dans l'application (GitHub Pages) :
-- Paramètres → Compte Google : clique sur « Se connecter avec Google » (l'URL du backend vient de Paramètres → Connexion Finary). Le bouton « Se déconnecter » efface le jeton de session.
-- Paramètres → Connexion IA : URL `https://<URL-DU-SERVICE>/api/ai` (valeur par défaut), modèle `gemini-3.5-flash-lite`, puis clique sur Tester. Le jeton de session Google suffit si la connexion Google est active ; sinon, colle le jeton `AGENT_IA_TOKEN`.
-- Paramètres → Finary : URL `https://<URL-DU-SERVICE>` (valeur par défaut), puis page Finary → « Ouvrir l'autorisation Finary ».
+- Paramètres → Compte : clique sur « Se connecter avec Google » (l'URL du backend vient de Paramètres → Connexions → Avancé → Backend Finary). Le bouton « Se déconnecter » efface le jeton de session.
+- Paramètres → Connexions → Avancé → Connexion IA : URL `https://<URL-DU-SERVICE>/api/ai` (valeur par défaut), modèle `gemini-3.5-flash-lite`, puis clique sur Tester. Le jeton de session Google suffit si la connexion Google est active ; sinon, colle le jeton `AGENT_IA_TOKEN`.
+- Paramètres → Connexions → Avancé → Backend Finary : URL `https://<URL-DU-SERVICE>` (valeur par défaut), puis Paramètres → Connexions → Finary → « Connecter Finary » / « Ouvrir l'autorisation Finary ».
 
 URL par défaut du frontend : `https://agent-ia-backend-73115442485.europe-west1.run.app` (et `/api/ai` pour l'IA). Elle reste modifiable dans Paramètres.
 

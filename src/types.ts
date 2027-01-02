@@ -187,7 +187,7 @@ export type AiMode = 'general' | 'personnel' | 'finance' | 'recherche';
 
 export const AI_MODES: Record<AiMode, { label: string; description: string }> = {
   general: { label: 'Général', description: 'Assistant polyvalent pour toutes vos questions.' },
-  personnel: { label: 'Personnel', description: 'Agenda, tâches, emails et organisation.' },
+  personnel: { label: 'Personnel', description: 'Agenda, tâches et organisation.' },
   finance: { label: 'Finance', description: 'Patrimoine, investissements et analyses.' },
   recherche: { label: 'Recherche', description: 'Informations, synthèses et comparaisons.' },
 };
@@ -202,6 +202,8 @@ export interface AiSettings {
   status: AiStatus;
   lastCheckedAt: string | null;
   error: string | null;
+  /** Joint le résumé du patrimoine à chaque message (activé par défaut). */
+  shareFinance: boolean;
 }
 
 export interface ChatMessage {
@@ -293,7 +295,7 @@ export const DEFAULT_BACKEND_URL = 'https://agent-ia-backend-73115442485.europe-
 /** Point de terminaison IA par défaut (backend + /api/ai). */
 export const DEFAULT_AI_BASE_URL = `${DEFAULT_BACKEND_URL}/api/ai`;
 
-export type WidgetId = 'appointments' | 'tasks' | 'emails' | 'news' | 'automations';
+export type WidgetId = 'appointments' | 'tasks' | 'news' | 'automations';
 
 export interface WidgetConfig {
   id: WidgetId;
@@ -304,7 +306,6 @@ export interface WidgetConfig {
 export const DEFAULT_WIDGETS: WidgetConfig[] = [
   { id: 'appointments', visible: true, size: 'normal' },
   { id: 'tasks', visible: true, size: 'normal' },
-  { id: 'emails', visible: true, size: 'normal' },
   { id: 'news', visible: true, size: 'normal' },
   { id: 'automations', visible: true, size: 'normal' },
 ];
@@ -312,7 +313,6 @@ export const DEFAULT_WIDGETS: WidgetConfig[] = [
 export const WIDGET_LABELS: Record<WidgetId, string> = {
   appointments: 'Prochains rendez-vous',
   tasks: 'Tâches prioritaires',
-  emails: 'Emails importants',
   news: 'Dernières actualités',
   automations: 'Automatisations récentes',
 };
@@ -365,6 +365,7 @@ export const DEFAULT_SETTINGS: Settings = {
     status: 'not_configured',
     lastCheckedAt: null,
     error: null,
+    shareFinance: true,
   },
   finary: {
     backendUrl: DEFAULT_BACKEND_URL,

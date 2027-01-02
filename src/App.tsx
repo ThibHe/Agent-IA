@@ -8,9 +8,7 @@ import NotFound from './pages/NotFound';
 const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Assistant = lazy(() => import('./pages/Assistant'));
 const Wealth = lazy(() => import('./pages/Wealth'));
-const Finary = lazy(() => import('./pages/Finary'));
 const Agenda = lazy(() => import('./pages/Agenda'));
-const Emails = lazy(() => import('./pages/Emails'));
 const News = lazy(() => import('./pages/News'));
 const Automations = lazy(() => import('./pages/Automations'));
 const Settings = lazy(() => import('./pages/Settings'));
@@ -35,9 +33,8 @@ export default function App() {
             <Route path="patrimoine" element={<Wealth />} />
             <Route path="finances" element={<LegacyWealthRedirect view="operations" />} />
             <Route path="investissements" element={<LegacyWealthRedirect view="investissements" />} />
-            <Route path="finary" element={<Finary />} />
+            <Route path="finary" element={<Navigate to="/parametres?focus=finary" replace />} />
             <Route path="agenda" element={<Agenda />} />
-            <Route path="emails" element={<Emails />} />
             <Route path="actualites" element={<News />} />
             <Route path="automatisations" element={<Automations />} />
             <Route path="voitures" element={<Cars />} />
