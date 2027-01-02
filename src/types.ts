@@ -183,13 +183,11 @@ export interface TaskItem {
 // Assistant IA
 // ---------------------------------------------------------------------------
 
-export type AiMode = 'general' | 'personnel' | 'finance' | 'recherche';
+/** Ancien champ conservé pour relire les conversations déjà enregistrées (assistant unique). */
+export type AiMode = 'general';
 
 export const AI_MODES: Record<AiMode, { label: string; description: string }> = {
-  general: { label: 'Général', description: 'Assistant polyvalent pour toutes vos questions.' },
-  personnel: { label: 'Personnel', description: 'Agenda, tâches et organisation.' },
-  finance: { label: 'Finance', description: 'Patrimoine, investissements et analyses.' },
-  recherche: { label: 'Recherche', description: 'Informations, synthèses et comparaisons.' },
+  general: { label: 'Assistant', description: 'Un seul assistant pour toutes vos questions.' },
 };
 
 export type AiStatus = 'not_configured' | 'unverified' | 'connected' | 'error';
@@ -204,6 +202,8 @@ export interface AiSettings {
   error: string | null;
   /** Joint le résumé du patrimoine à chaque message (activé par défaut). */
   shareFinance: boolean;
+  /** Joint l'agenda et les tâches à chaque message (activé par défaut). */
+  sharePersonal: boolean;
 }
 
 export interface ChatMessage {
@@ -366,6 +366,7 @@ export const DEFAULT_SETTINGS: Settings = {
     lastCheckedAt: null,
     error: null,
     shareFinance: true,
+    sharePersonal: true,
   },
   finary: {
     backendUrl: DEFAULT_BACKEND_URL,

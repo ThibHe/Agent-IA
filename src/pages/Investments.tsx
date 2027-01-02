@@ -555,7 +555,6 @@ function HoldingAnalysisModal({
     try {
       const result = await requestAiCompletion(
         settings.ai,
-        'recherche',
         [{ role: 'user', content: prompt }],
         settings.assistantName,
         { extraContext: contextLines.join('\n') },

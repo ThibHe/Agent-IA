@@ -37,7 +37,7 @@ Avec npm : `npm install`, puis `npm run dev`, `npm run build`, etc.
 | Module | Ce qui fonctionne réellement |
 | --- | --- |
 | **Dashboard** | 4 indicateurs (patrimoine net, portefeuille, dettes, performance), section **Objectifs** (objectifs Finary : matelas de sécurité, projet de vie, progression et échéance), courbe d'évolution avec périodes 1 mois → maximum, répartition par catégorie, widgets d'organisation (rendez-vous, tâches, actualités, automatisations). Widgets réorganisables, masquables, agrandissables ; disposition enregistrée. |
-| **Assistant IA** | Conversations multiples, historique, recherche, renommage, suppression, Markdown + blocs de code, copie, indicateur de génération, gestion d'erreurs. 4 modes : Général, Personnel, Finance, Recherche. |
+| **Assistant IA** | Conversations multiples, historique, recherche, renommage, suppression, Markdown + blocs de code, copie, indicateur de génération, gestion d'erreurs. Un seul assistant ; les interrupteurs près de la saisie autorisent le partage du patrimoine et de l'agenda/tâches. Aucun conseil ferme d'achat ou de vente. |
 | **Chat flottant** | Bouton discret sur toutes les pages, panneau latéral (plein écran sur mobile, agrandissable sur ordinateur), fermeture par Échap, conversation conservée. |
 | **Patrimoine** (onglet unique) | Regroupe les crédits, opérations, investissements et le patrimoine avec trois sous-vues internes : **Vue d’ensemble** (synthèse actifs/dettes, répartition, courbe nette, relevés de valorisation, rendement annualisé et performance pondérée des flux), **Crédits & opérations** (crédits, journal des versements, retraits, achats, ventes, dividendes, frais et splits) et **Investissements** (tableau filtrable et triable, outil de split, historique et performances). Les comptes bancaires ne sont pas gérés. Les anciennes routes `/finances` et `/investissements` redirigent automatiquement. |
 | **Finary** | Intégré à **Paramètres → Connexions** : statut, autorisations, vérification, synchronisation, déconnexion, date de synchronisation et erreurs. Affiche « Connexion Finary non configurée. » tant qu'aucun backend ne répond. L'ancienne adresse `#/finary` redirige vers cette section. |
@@ -62,8 +62,8 @@ L'IA n'est **jamais simulée**. Sans URL + modèle configurés, le chat affiche 
 1. Paramètres → Connexions → réglages avancés de l'IA.
 2. Renseignez une URL de base compatible OpenAI, par exemple `http://localhost:11434/v1`, et le nom exact du modèle (ex. `llama3.1:8b`).
 3. « Tester la connexion » appelle réellement `GET {url}/models`. L'envoi d'un message appelle `POST {url}/chat/completions` (flux non streaming).
-4. Dans tous les modes, la date, l'heure et le fuseau de l'appareil sont ajoutés au message système (recalculés à chaque envoi) et l'IA est informée qu'elle n'a pas accès au Web.
-5. Si l'interrupteur **Partager mon patrimoine avec l'IA** est activé (par défaut), un résumé du patrimoine (totaux, positions, objectifs, opérations récentes, date de dernière synchronisation Finary) est joint. S'il est trop long, il est condensé et signalé comme partiel. Le mode **Personnel** joint aussi l'agenda et les tâches.
+4. La date, l'heure et le fuseau de l'appareil sont ajoutés au message système (recalculés à chaque envoi) et l'IA est informée qu'elle n'a pas accès au Web. Elle ne donne pas de conseil ferme d'achat ou de vente.
+5. Près de la zone de saisie, l'interrupteur **Partager mon patrimoine avec l'IA** (activé par défaut) joint un résumé du patrimoine (totaux, positions, objectifs, opérations récentes, date de dernière synchronisation Finary) ; s'il est trop long, il est condensé et signalé comme partiel. L'interrupteur **Partager agenda et tâches** (activé par défaut) joint les rendez-vous à venir et les tâches ouvertes.
 
 **Ollama en local** : autorisez l'origine de JARVIS, par exemple :
 

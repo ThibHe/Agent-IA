@@ -6,9 +6,7 @@
 // ---------------------------------------------------------------------------
 
 import {
-  AI_MODES,
   TRANSACTION_TYPE_META,
-  type AiMode,
   type AiSettings,
   type ChatMessage,
   type FinanceData,
@@ -119,20 +117,16 @@ export function deviceDateTimeContext(now: Date = new Date()): string {
   return `Date et heure de l'appareil : ${formatted} (fuseau ${timeZone}, UTC${sign}${hours}:${minutes}).`;
 }
 
-export function systemPromptFor(mode: AiMode, assistantName: string, extraContext?: string): string {
+export function systemPromptFor(assistantName: string, extraContext?: string): string {
   const base = `Tu es ${assistantName}, l'assistant personnel de l'utilisateur. Réponds toujours en français, de façon claire, structurée et concise. Utilise le Markdown quand il aide à la lecture. Ne prétends jamais avoir exécuté une action que tu n'as pas exécutée. Si une information manque, dis-le.`;
-  const modeInstructions: Record<AiMode, string> = {
-    general: 'Mode général : assistant polyvalent pour toutes vos questions.',
-    personnel: "Mode personnel : aide à l'organisation (agenda, tâches, priorités). Tu ne peux pas envoyer de message ni modifier l'agenda : propose des actions à l'utilisateur.",
-    finance: "Mode finance : analyse le patrimoine et les investissements à partir des données fournies ci-dessous. Tu n'as pas accès aux cours en temps réel. Distingue les faits issus des données des hypothèses. Ne recommande pas d'achat ou de vente ferme ; rappelle que ce n'est pas un conseil en investissement.",
-    recherche: "Mode recherche : aide à structurer une recherche, comparer des sources et synthétiser. Demande les documents ou informations nécessaires quand tu ne peux pas vérifier par toi-même.",
-  };
+  const instructions =
+    "Un seul assistant polyvalent : aide à l'organisation (agenda, tâches, priorités), analyse le patrimoine et les investissements à partir des données fournies, structure des recherches et synthétise. Distingue les faits issus des données des hypothèses. Tu ne donnes jamais de conseil ferme d'achat ou de vente : présente les points de vigilance et rappelle que ce n'est pas un conseil en investissement.";
   const dateTime = deviceDateTimeContext();
   const noWeb = "Tu n'as pas accès au Web : tu ne peux ni naviguer, ni consulter des actualités, des sites ou des cours en temps réel. Si une réponse dépend d'informations en ligne, dis-le clairement.";
   const context = extraContext?.trim()
     ? `\n\nContexte local transmis avec ce message (il provient des données saisies dans l'application) :\n${extraContext.trim()}`
     : '';
-  return `${base}\n${modeInstructions[mode]}\n${dateTime}\n${noWeb}${context}`;
+  return `${base}\n${instructions}\n${dateTime}\n${noWeb}${context}`;
 }
 
 export interface AiRequestMessage {
@@ -143,7 +137,6 @@ export interface AiRequestMessage {
 /** Envoie une demande de complétion. La réponse est renvoyée en texte Markdown. */
 export async function requestAiCompletion(
   ai: Pick<AiSettings, 'baseUrl' | 'model' | 'temperature'>,
-  mode: AiMode,
   messages: AiRequestMessage[],
   assistantName: string,
   options: { extraContext?: string; signal?: AbortSignal } = {},
@@ -156,7 +149,7 @@ export async function requestAiCompletion(
     temperature: ai.temperature,
     stream: false,
     messages: [
-      { role: 'system', content: systemPromptFor(mode, assistantName, options.extraContext) },
+      { role: 'system', content: systemPromptFor(assistantName, options.extraContext) },
       ...messages.slice(-24).map((message) => ({ role: message.role, content: message.content })),
     ],
   };
@@ -358,8 +351,4 @@ export function buildPersonalContext(events: { title: string; date: string; star
 
 export function buildChatRequestMessages(messages: ChatMessage[]): AiRequestMessage[] {
   return messages.map((message) => ({ role: message.role, content: message.content }));
-}
-
-export function describeMode(mode: AiMode): string {
-  return AI_MODES[mode].description;
 }

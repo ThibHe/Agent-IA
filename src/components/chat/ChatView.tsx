@@ -5,15 +5,10 @@ import {
   AlertCircle,
   Check,
   Copy,
-  LineChart,
-  Search,
   SendHorizontal,
   Settings2,
-  Sparkles,
   Square,
-  UserRound,
   X,
-  type LucideIcon,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import {
@@ -26,52 +21,53 @@ import {
 } from '../../lib/ai';
 import { formatTime, uid } from '../../lib/format';
 import { STORAGE_KEYS, readJSON } from '../../lib/storage';
-import { AI_MODES, type AiMode, type ChatMessage } from '../../types';
+import type { ChatMessage } from '../../types';
 import { LogoMark } from '../Logo';
 import { MarkdownContent, copyToClipboard } from './Markdown';
 
-const MODE_ORDER: AiMode[] = ['general', 'personnel', 'finance', 'recherche'];
+const SUGGESTIONS = [
+  "Quelles sont mes priorités aujourd'hui ?",
+  'Analyse la répartition de mon patrimoine.',
+  'Prépare mon ordre du jour de demain.',
+  'Aide-moi à organiser ma semaine en trois priorités.',
+];
 
-const MODE_ICONS: Record<AiMode, LucideIcon> = {
-  general: Sparkles,
-  personnel: UserRound,
-  finance: LineChart,
-  recherche: Search,
-};
-
-const SUGGESTIONS: Record<AiMode, string[]> = {
-  general: [
-    'Aide-moi à organiser ma semaine en trois priorités.',
-    'Explique-moi un concept simplement, avec un exemple.',
-    "Rédige un plan clair pour un nouveau projet.",
-  ],
-  personnel: [
-    "Quelles sont mes priorités aujourd'hui ?",
-    'Prépare mon ordre du jour de demain.',
-    'Propose un plan pour rattraper mes tâches en retard.',
-  ],
-  finance: [
-    'Analyse la répartition de mon patrimoine.',
-    'Explique ma performance en tenant compte des flux.',
-    'Quels points de vigilance sur mon portefeuille ?',
-  ],
-  recherche: [
-    'Construis un tableau comparatif pour deux options.',
-    'Résume un texte que je vais coller.',
-    'Aide-moi à préparer une recherche fiable sur un sujet.',
-  ],
-};
-
-function ContextNote({ mode, shareFinance }: { mode: AiMode; shareFinance: boolean }) {
+function ContextSwitch({
+  checked,
+  onChange,
+  label,
+  hint,
+}: {
+  checked: boolean;
+  onChange: () => void;
+  label: string;
+  hint: string;
+}) {
   return (
-    <>
-      {shareFinance ? (
-        <span> Le résumé de votre patrimoine est joint à la requête.</span>
-      ) : (
-        <span> Le partage du patrimoine avec l’IA est désactivé dans les paramètres.</span>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={onChange}
+      className={clsx(
+        'flex items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left transition-colors focus-visible:ring-2 focus-visible:ring-accent/50',
+        checked ? 'border-accent/35 bg-accent/[0.06]' : 'border-border/70 bg-white/[0.02]',
       )}
-      {mode === 'personnel' && <span> Un résumé de votre agenda et de vos tâches est aussi joint.</span>}
-    </>
+    >
+      <span className="min-w-0">
+        <span className="block text-[11px] font-medium text-ink/90">{label}</span>
+        <span className="block text-[10px] leading-relaxed text-muted/75">{hint}</span>
+      </span>
+      <span
+        className={clsx(
+          'relative h-5 w-9 shrink-0 rounded-full border transition-colors',
+          checked ? 'border-accent/60 bg-accent/75' : 'border-border bg-white/[0.05]',
+        )}
+        aria-hidden="true"
+      >
+        <span className={clsx('absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full bg-white shadow transition-all duration-200', checked ? 'left-[18px]' : 'left-[2px]')} />
+      </span>
+    </button>
   );
 }
 
@@ -87,15 +83,15 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
     activeConversationId,
     createConversation,
     addMessage,
-    setConversationMode,
     toast,
   } = useApp();
 
   const activeConversation = conversations.find((conversation) => conversation.id === activeConversationId) ?? null;
   const messages = activeConversation?.messages ?? [];
   const configured = isAiConfigured(settings.ai);
+  const shareFinance = settings.ai.shareFinance !== false;
+  const sharePersonal = settings.ai.sharePersonal !== false;
 
-  const [draftMode, setDraftMode] = useState<AiMode>(activeConversation?.mode ?? 'general');
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -105,11 +101,8 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  // Synchronise le mode quand on change de conversation.
+  // Réinitialise la saisie quand on change de conversation.
   useEffect(() => {
-    const current = conversations.find((conversation) => conversation.id === activeConversationId);
-    if (current) setDraftMode(current.mode);
-    else setDraftMode('general');
     setLocalError(null);
     setInput('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -128,14 +121,6 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
     const element = scrollRef.current;
     if (element) element.scrollTop = element.scrollHeight;
   }, [messages.length, sending, localError, activeConversationId]);
-
-  const handleModeChange = (mode: AiMode) => {
-    if (sending) return;
-    setDraftMode(mode);
-    if (activeConversation && activeConversation.mode !== mode) {
-      setConversationMode(activeConversation.id, mode);
-    }
-  };
 
   const handleCopyResponse = async (message: ChatMessage) => {
     const ok = await copyToClipboard(message.content);
@@ -165,15 +150,12 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
       setLocalError(null);
       setInput('');
 
-      const mode = draftMode;
       let conversationId = activeConversation?.id ?? null;
       let existingMessages: ChatMessage[] = activeConversation?.messages ?? [];
 
       if (!conversationId) {
-        conversationId = createConversation(mode);
+        conversationId = createConversation();
         existingMessages = [];
-      } else if (activeConversation && activeConversation.mode !== mode) {
-        setConversationMode(conversationId, mode);
       }
 
       const userMessage: ChatMessage = {
@@ -181,16 +163,15 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
         role: 'user',
         content: text,
         createdAt: new Date().toISOString(),
-        mode,
+        mode: 'general',
       };
       addMessage(conversationId, userMessage);
 
-      const shareFinance = settings.ai.shareFinance !== false;
       const lastSyncAt =
         readJSON<{ lastSyncAt?: string | null }>(`${STORAGE_KEYS.settings}.finary.connection`)?.lastSyncAt ?? null;
       const contextParts: string[] = [];
       if (shareFinance) contextParts.push(buildFinanceContext(finance, { lastSyncAt }));
-      if (mode === 'personnel') contextParts.push(buildPersonalContext(events, tasks));
+      if (sharePersonal) contextParts.push(buildPersonalContext(events, tasks));
       const extraContext = contextParts.length > 0 ? contextParts.join('\n\n') : undefined;
 
       const requestMessages = buildChatRequestMessages([
@@ -203,7 +184,7 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
       setSending(true);
 
       try {
-        const content = await requestAiCompletion(settings.ai, mode, requestMessages, settings.assistantName, {
+        const content = await requestAiCompletion(settings.ai, requestMessages, settings.assistantName, {
           extraContext,
           signal: controller.signal,
         });
@@ -212,7 +193,7 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
           role: 'assistant',
           content,
           createdAt: new Date().toISOString(),
-          mode,
+          mode: 'general',
         });
         updateAi({ status: 'connected', error: null, lastCheckedAt: new Date().toISOString() });
       } catch (error) {
@@ -222,7 +203,7 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
             role: 'assistant',
             content: 'Génération interrompue.',
             createdAt: new Date().toISOString(),
-            mode,
+            mode: 'general',
             error: true,
           });
         } else {
@@ -232,7 +213,7 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
             role: 'assistant',
             content: `**Erreur de génération.** ${detail}`,
             createdAt: new Date().toISOString(),
-            mode,
+            mode: 'general',
             error: true,
           });
           updateAi({ status: 'error', error: detail, lastCheckedAt: new Date().toISOString() });
@@ -247,10 +228,10 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
       sending,
       settings.ai,
       settings.assistantName,
-      draftMode,
+      shareFinance,
+      sharePersonal,
       activeConversation,
       createConversation,
-      setConversationMode,
       addMessage,
       finance,
       events,
@@ -272,31 +253,10 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {/* Sélecteur de mode */}
+      {/* En-tête : assistant unique */}
       <div className={clsx('shrink-0 border-b border-border/60', variant === 'panel' ? 'px-3 pb-2.5 pt-3 sm:px-4' : 'px-4 pb-3 pt-4 sm:px-5')}>
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Mode de l’assistant">
-          {MODE_ORDER.map((mode) => {
-            const Icon = MODE_ICONS[mode];
-            const isActive = draftMode === mode;
-            return (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => handleModeChange(mode)}
-                disabled={sending}
-                aria-pressed={isActive}
-                title={AI_MODES[mode].description}
-                className={clsx('inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-medium transition-all duration-200 disabled:opacity-50 focus-visible:ring-2 focus-visible:ring-accent/50', isActive ? 'border-accent/60 bg-accent/15 text-ink shadow-glow-sm' : 'border-border bg-white/[0.03] text-muted hover:border-accent/35 hover:text-ink')}
-              >
-                <Icon size={13} strokeWidth={2} aria-hidden="true" />
-                {AI_MODES[mode].label}
-              </button>
-            );
-          })}
-        </div>
-        <p className="mt-2 text-[11px] leading-relaxed text-muted/85">
-          {AI_MODES[draftMode].description}
-          <ContextNote mode={draftMode} shareFinance={settings.ai.shareFinance !== false} />
+        <p className="text-[11px] leading-relaxed text-muted/85">
+          Un seul assistant : il joint à votre message les données autorisées par les interrupteurs près de la zone de saisie.
         </p>
       </div>
 
@@ -340,9 +300,9 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
             )}
 
             <div className="mt-6 w-full">
-              <p className="section-kicker mb-2.5">Suggestions · {AI_MODES[draftMode].label}</p>
+              <p className="section-kicker mb-2.5">Suggestions</p>
               <div className="flex flex-col gap-2">
-                {SUGGESTIONS[draftMode].map((suggestion) => (
+                {SUGGESTIONS.map((suggestion) => (
                   <button
                     key={suggestion}
                     type="button"
@@ -386,7 +346,7 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
                     </div>
                     <div className="mt-1.5 flex items-center gap-1.5 pl-1">
                       <span className="text-[10px] font-medium uppercase tracking-wider text-muted/70">
-                        {AI_MODES[message.mode].label} · {formatTime(message.createdAt)}
+                        {formatTime(message.createdAt)}
                       </span>
                       <button
                         type="button"
@@ -442,6 +402,20 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
       {/* Zone de saisie */}
       <div className={clsx('shrink-0 border-t border-border/70 bg-surface/55 backdrop-blur-sm', variant === 'panel' ? 'px-3 pb-3 pt-3 sm:px-4' : 'px-4 pb-4 pt-3 sm:px-5')}>
         <div className="mx-auto w-full max-w-3xl">
+          <div className="mb-2.5 grid gap-2 sm:grid-cols-2">
+            <ContextSwitch
+              checked={shareFinance}
+              onChange={() => updateAi({ shareFinance: !shareFinance })}
+              label="Partager mon patrimoine avec l’IA"
+              hint="Totaux, positions, objectifs, opérations récentes"
+            />
+            <ContextSwitch
+              checked={sharePersonal}
+              onChange={() => updateAi({ sharePersonal: !sharePersonal })}
+              label="Partager agenda et tâches"
+              hint="Rendez-vous à venir et tâches ouvertes"
+            />
+          </div>
           <div className="flex items-end gap-2 rounded-2xl border border-border bg-card/90 p-2 shadow-inset transition-colors focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/15">
             <label htmlFor="chat-input" className="sr-only">
               Votre message
@@ -483,9 +457,7 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
           <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
             <p className="min-w-0 truncate text-[10px] text-muted/75">
               {configured ? (
-                <>
-                  <span className="font-medium text-muted">{settings.ai.model}</span> · {AI_MODES[draftMode].label}
-                </>
+                <span className="font-medium text-muted">{settings.ai.model}</span>
               ) : (
                 'Aucun modèle configuré'
               )}

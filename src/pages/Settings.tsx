@@ -62,7 +62,7 @@ const FOCUS_MAP: Record<string, { section: SectionId; target: string }> = {
   n8n: { section: 'connexions', target: 'settings-n8n' },
   apparence: { section: 'apparence', target: 'settings-apparence' },
   donnees: { section: 'donnees', target: 'settings-donnees' },
-  stockage: { section: 'donnees', target: 'settings-stockage' },
+  stockage: { section: 'avance', target: 'settings-stockage' },
   avance: { section: 'avance', target: 'settings-avance' },
   rss: { section: 'avance', target: 'settings-rss' },
 };
@@ -745,7 +745,6 @@ export default function Settings() {
   const totalRuns = useMemo(() => automations.reduce((sum, automation) => sum + automation.history.length, 0), [automations]);
 
   const accent = settings.accent as AccentId;
-  const shareFinance = settings.ai.shareFinance !== false;
 
   return (
     <div className="space-y-8 sm:space-y-10">
@@ -1068,20 +1067,6 @@ export default function Settings() {
                   </div>
                 </div>
 
-                <div className="mt-4 flex flex-col gap-3 rounded-xl border border-border/70 bg-white/[0.025] p-3.5 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <p className="text-[13px] font-medium text-ink">Partager mon patrimoine avec l’IA</p>
-                    <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
-                      Joint à chaque message, dans tous les modes, un résumé de votre patrimoine : totaux, principales positions, objectifs, opérations récentes et date de dernière synchronisation Finary.
-                    </p>
-                  </div>
-                  <Switch
-                    checked={shareFinance}
-                    onChange={() => updateAi({ shareFinance: !shareFinance })}
-                    label="Partager mon patrimoine avec l’IA"
-                  />
-                </div>
-
                 {aiError && (
                   <p
                     className={clsx(
@@ -1324,54 +1309,6 @@ export default function Settings() {
                 </div>
               </SubCard>
 
-              <SubCard id="settings-stockage" title="Stockage local" description={`Aperçu de ce que ${settings.assistantName} conserve dans ce navigateur.`}>
-                <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                  <div className="card-flat p-3.5">
-                    <dt className="section-kicker">Données de l’application (localStorage)</dt>
-                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">{formatBytes(storageBytes)}</dd>
-                    <dd className="mt-0.5 text-[11px] text-muted">Estimation : le quota varie selon le navigateur (souvent 5 à 10 Mo).</dd>
-                  </div>
-                  <div className="card-flat p-3.5">
-                    <dt className="section-kicker">Finances</dt>
-                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
-                      {finance.holdings.length} actif{finance.holdings.length > 1 ? 's' : ''} · {finance.liabilities.length} crédit{finance.liabilities.length > 1 ? 's' : ''}
-                    </dd>
-                    <dd className="mt-0.5 text-[11px] text-muted">
-                      {finance.snapshots.length} relevé{finance.snapshots.length > 1 ? 's' : ''} · {finance.transactions.length} opération{finance.transactions.length > 1 ? 's' : ''}
-                      {finance.demoMode ? ' · mode démonstration actif' : ''}
-                    </dd>
-                  </div>
-                  <div className="card-flat p-3.5">
-                    <dt className="section-kicker">Organisation</dt>
-                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
-                      {events.length} rendez-vous · {tasks.length} tâche{tasks.length > 1 ? 's' : ''}
-                    </dd>
-                    <dd className="mt-0.5 text-[11px] text-muted">Agenda et tâches enregistrés localement.</dd>
-                  </div>
-                  <div className="card-flat p-3.5">
-                    <dt className="section-kicker">Assistant</dt>
-                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">{conversations.length} conversation{conversations.length > 1 ? 's' : ''}</dd>
-                    <dd className="mt-0.5 text-[11px] text-muted">Les messages sont conservés même sans modèle connecté.</dd>
-                  </div>
-                  <div className="card-flat p-3.5">
-                    <dt className="section-kicker">Actualités</dt>
-                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
-                      {news.items.length} article{news.items.length > 1 ? 's' : ''} · {news.sources.length} source{news.sources.length > 1 ? 's' : ''}
-                    </dd>
-                    <dd className="mt-0.5 text-[11px] text-muted">Cache local des flux chargés.</dd>
-                  </div>
-                  <div className="card-flat p-3.5">
-                    <dt className="section-kicker">Automatisations</dt>
-                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
-                      {automations.length} workflow{automations.length > 1 ? 's' : ''} · {totalRuns} exécution{totalRuns > 1 ? 's' : ''}
-                    </dd>
-                    <dd className="mt-0.5 text-[11px] text-muted">40 dernières exécutions conservées par automatisation.</dd>
-                  </div>
-                </dl>
-                <p className="mt-4 text-[11px] leading-relaxed text-muted/75">
-                  Les anciens fichiers importés, s’il en reste dans IndexedDB, ne figurent pas dans cette estimation.
-                </p>
-              </SubCard>
             </div>
           </CollapsibleSection>
 
@@ -1382,7 +1319,7 @@ export default function Settings() {
             id="avance"
             icon={SlidersHorizontal}
             title="Avancé"
-            description="Réglages techniques : URL et jeton du backend IA, modèle, température, URL du backend Finary et proxy RSS. Fermé par défaut."
+            description="Tous les réglages techniques au même endroit : URL et jeton du backend IA, modèle, température, URL du backend Finary, proxy RSS et stockage local. Fermé par défaut."
             open={openSections.avance}
             onToggle={() => toggleSection('avance')}
           >
@@ -1646,17 +1583,66 @@ export default function Settings() {
                   </div>
                 </form>
               </SubCard>
+
+              <SubCard id="settings-stockage" title="Stockage local" description={`Aperçu de ce que ${settings.assistantName} conserve dans ce navigateur.`}>
+                <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                  <div className="card-flat p-3.5">
+                    <dt className="section-kicker">Données de l’application (localStorage)</dt>
+                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">{formatBytes(storageBytes)}</dd>
+                    <dd className="mt-0.5 text-[11px] text-muted">Estimation : le quota varie selon le navigateur (souvent 5 à 10 Mo).</dd>
+                  </div>
+                  <div className="card-flat p-3.5">
+                    <dt className="section-kicker">Finances</dt>
+                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
+                      {finance.holdings.length} actif{finance.holdings.length > 1 ? 's' : ''} · {finance.liabilities.length} crédit{finance.liabilities.length > 1 ? 's' : ''}
+                    </dd>
+                    <dd className="mt-0.5 text-[11px] text-muted">
+                      {finance.snapshots.length} relevé{finance.snapshots.length > 1 ? 's' : ''} · {finance.transactions.length} opération{finance.transactions.length > 1 ? 's' : ''}
+                      {finance.demoMode ? ' · mode démonstration actif' : ''}
+                    </dd>
+                  </div>
+                  <div className="card-flat p-3.5">
+                    <dt className="section-kicker">Organisation</dt>
+                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
+                      {events.length} rendez-vous · {tasks.length} tâche{tasks.length > 1 ? 's' : ''}
+                    </dd>
+                    <dd className="mt-0.5 text-[11px] text-muted">Agenda et tâches enregistrés localement.</dd>
+                  </div>
+                  <div className="card-flat p-3.5">
+                    <dt className="section-kicker">Assistant</dt>
+                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">{conversations.length} conversation{conversations.length > 1 ? 's' : ''}</dd>
+                    <dd className="mt-0.5 text-[11px] text-muted">Les messages sont conservés même sans modèle connecté.</dd>
+                  </div>
+                  <div className="card-flat p-3.5">
+                    <dt className="section-kicker">Actualités</dt>
+                    <dd className="tabular text-lg font-semibold text-ink">
+                      {news.items.length} article{news.items.length > 1 ? 's' : ''} · {news.sources.length} source{news.sources.length > 1 ? 's' : ''}
+                    </dd>
+                    <dd className="mt-0.5 text-[11px] text-muted">Cache local des flux chargés.</dd>
+                  </div>
+                  <div className="card-flat p-3.5">
+                    <dt className="section-kicker">Automatisations</dt>
+                    <dd className="tabular mt-1.5 text-lg font-semibold text-ink">
+                      {automations.length} workflow{automations.length > 1 ? 's' : ''} · {totalRuns} exécution{totalRuns > 1 ? 's' : ''}
+                    </dd>
+                    <dd className="mt-0.5 text-[11px] text-muted">40 dernières exécutions conservées par automatisation.</dd>
+                  </div>
+                </dl>
+                <p className="mt-4 text-[11px] leading-relaxed text-muted/75">
+                  Les anciens fichiers importés, s’il en reste dans IndexedDB, ne figurent pas dans cette estimation.
+                </p>
+              </SubCard>
+
+              <div className="flex flex-col gap-2 rounded-2xl border border-border/60 bg-white/[0.015] p-4 text-[11px] leading-relaxed text-muted sm:flex-row sm:items-center sm:justify-between">
+                <p>
+                  {settings.assistantName} · version 1.0 · React, TypeScript, Vite, Tailwind CSS, Recharts. Hébergement statique compatible GitHub Pages.
+                </p>
+                <button type="button" className="link-accent self-start text-[11px] sm:self-auto" onClick={() => goToBlock('compte', 'settings-compte')}>
+                  Retour en haut
+                </button>
+              </div>
             </div>
           </CollapsibleSection>
-
-          <div className="flex flex-col gap-2 rounded-2xl border border-border/60 bg-white/[0.015] p-4 text-[11px] leading-relaxed text-muted sm:flex-row sm:items-center sm:justify-between">
-            <p>
-              {settings.assistantName} · version 1.0 · React, TypeScript, Vite, Tailwind CSS, Recharts. Hébergement statique compatible GitHub Pages.
-            </p>
-            <button type="button" className="link-accent self-start text-[11px] sm:self-auto" onClick={() => goToBlock('compte', 'settings-compte')}>
-              Retour en haut
-            </button>
-          </div>
         </div>
       </div>
 

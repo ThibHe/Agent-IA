@@ -204,6 +204,7 @@ function mergeSettings(raw: unknown): Settings {
       lastCheckedAt: typeof aiRaw.lastCheckedAt === 'string' ? aiRaw.lastCheckedAt : null,
       error: typeof aiRaw.error === 'string' ? aiRaw.error : null,
       shareFinance: aiRaw.shareFinance !== false,
+      sharePersonal: aiRaw.sharePersonal !== false,
     },
     finary: {
       backendUrl: typeof finaryRaw.backendUrl === 'string' ? finaryRaw.backendUrl : DEFAULT_SETTINGS.finary.backendUrl,
