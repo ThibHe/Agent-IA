@@ -12,6 +12,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { decryptJson, encryptJson } from './finary-store.ts';
+import { DEFAULT_AI_MODEL, resolveAutoAiConfig, shouldReplaceFinance } from '../src/lib/autoSetup.ts';
+import { DEFAULT_AI_BASE_URL, type FinanceData } from '../src/types.ts';
 
 const TOKEN = 'jeton-de-test-0123456789abcdef';
 const FAKE_GEMINI_KEY = 'cle-gemini-factice-pour-test';
@@ -615,6 +617,73 @@ describe('Connexion Google et jeton de session', () => {
     const limited = await postCredential('pas.un.jeton', ip);
     expect(limited.status).toBe(429);
     expect(((await limited.json()) as { error?: string }).error ?? '').toContain('Trop de tentatives');
+  });
+});
+
+describe('Branchement automatique après connexion Google', () => {
+  test('IA : remplit l’URL et le modèle vides avec les valeurs par défaut', () => {
+    const resolved = resolveAutoAiConfig({ baseUrl: '', model: '' });
+    expect(resolved.baseUrl).toBe(DEFAULT_AI_BASE_URL);
+    expect(resolved.baseUrl).toBe('https://agent-ia-backend-73115442485.europe-west1.run.app/api/ai');
+    expect(resolved.model).toBe(DEFAULT_AI_MODEL);
+    expect(resolved.model).toBe('gemini-3.5-flash-lite');
+    expect(resolved.changed).toBe(true);
+  });
+
+  test('IA : ne remplace jamais un choix déjà fait', () => {
+    const custom = resolveAutoAiConfig({ baseUrl: 'http://localhost:11434/v1', model: 'llama3.1:8b' });
+    expect(custom.baseUrl).toBe('http://localhost:11434/v1');
+    expect(custom.model).toBe('llama3.1:8b');
+    expect(custom.changed).toBe(false);
+
+    const partial = resolveAutoAiConfig({ baseUrl: 'https://mon-backend.test/api/ai', model: '  ' });
+    expect(partial.baseUrl).toBe('https://mon-backend.test/api/ai');
+    expect(partial.model).toBe(DEFAULT_AI_MODEL);
+    expect(partial.changed).toBe(true);
+  });
+
+  test('Finary : ne remplace que des données vides ou issues de Finary', () => {
+    const empty: FinanceData = { holdings: [], liabilities: [], transactions: [], snapshots: [], goals: [], demoMode: false };
+    expect(shouldReplaceFinance(empty)).toBe(true);
+    expect(
+      shouldReplaceFinance({
+        ...empty,
+        sourceLabel: 'Finary',
+        holdings: [
+          {
+            id: 'h1',
+            name: 'ETF',
+            symbol: 'CW8',
+            category: 'etf',
+            quantity: 1,
+            avgPrice: 10,
+            currentPrice: 12,
+            currency: 'EUR',
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+      }),
+    ).toBe(true);
+    // Donnée saisie à la main : la synchronisation ne doit pas l’écraser.
+    expect(
+      shouldReplaceFinance({
+        ...empty,
+        sourceLabel: 'Saisie manuelle',
+        holdings: [
+          {
+            id: 'h2',
+            name: 'Livret A',
+            symbol: '',
+            category: 'epargne',
+            quantity: 1,
+            avgPrice: 1000,
+            currentPrice: 1000,
+            currency: 'EUR',
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+      }),
+    ).toBe(false);
   });
 });
 

@@ -52,7 +52,7 @@ function errorMessage(error: unknown): string {
 }
 
 export default function Finary() {
-  const { settings, updateSettings, finance, setFinance, toast } = useApp();
+  const { settings, updateSettings, finance, setFinance, sessionExpired, finaryAutoSync, toast } = useApp();
   const savedBackend = normalizeBackendUrl(settings.finary.backendUrl);
 
   const [backendDraft, setBackendDraft] = useState(savedBackend);
@@ -262,6 +262,37 @@ export default function Finary() {
       {connected && errorToShow && (
         <InfoBanner tone="danger" title="La dernière opération a échoué">
           {errorToShow}
+        </InfoBanner>
+      )}
+
+      {sessionExpired && (
+        <InfoBanner tone="danger" title="Session expirée ou refusée">
+          Reconnectez-vous avec Google dans{' '}
+          <Link to="/parametres?focus=compte" className="font-medium underline">
+            Paramètres → Compte Google
+          </Link>{' '}
+          pour relancer la synchronisation automatique.
+        </InfoBanner>
+      )}
+
+      {finaryAutoSync.status !== 'idle' && (
+        <InfoBanner
+          tone={
+            finaryAutoSync.status === 'error'
+              ? 'danger'
+              : finaryAutoSync.status === 'skipped'
+                ? 'warning'
+                : 'info'
+          }
+          title="Synchronisation automatique"
+        >
+          {finaryAutoSync.status === 'running'
+            ? 'Synchronisation en cours…'
+            : finaryAutoSync.status === 'done'
+              ? `Dernière synchronisation : ${finaryAutoSync.lastSyncAt ? formatDateTime(finaryAutoSync.lastSyncAt) : 'date inconnue'}`
+              : finaryAutoSync.status === 'skipped'
+                ? `${finaryAutoSync.message ?? 'Synchronisation Finary ignorée.'}${finaryAutoSync.lastSyncAt ? ` Dernière synchronisation : ${formatDateTime(finaryAutoSync.lastSyncAt)}.` : ''}`
+                : `Synchronisation impossible : ${finaryAutoSync.error ?? 'erreur inconnue'}${finaryAutoSync.lastSyncAt ? ` Dernière synchronisation : ${formatDateTime(finaryAutoSync.lastSyncAt)}.` : ''}`}
         </InfoBanner>
       )}
 

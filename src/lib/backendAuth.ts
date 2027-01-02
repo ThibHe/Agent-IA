@@ -9,6 +9,38 @@
 
 const BACKEND_TOKEN_KEY = 'jarvis.backendToken.v1';
 const SESSION_TOKEN_KEY = 'jarvis.sessionToken.v1';
+const SESSION_EVENT = 'jarvis-session-change';
+let expiredFlag = false;
+
+/** Vrai une seule fois si un jeton de session expiré a été détecté (ex. à l’ouverture du site). */
+export function consumeExpiredSessionFlag(): boolean {
+  const value = expiredFlag;
+  expiredFlag = false;
+  return value;
+}
+
+export type SessionEndReason = 'signout' | 'expired' | 'unauthorized';
+
+export interface SessionChangeDetail {
+  active: boolean;
+  reason?: SessionEndReason;
+}
+
+function emitSessionChange(detail: SessionChangeDetail): void {
+  try {
+    window.dispatchEvent(new CustomEvent<SessionChangeDetail>(SESSION_EVENT, { detail }));
+  } catch {
+    // Environnement sans window : rien à notifier.
+  }
+}
+
+/** S'abonne aux changements de session (connexion, déconnexion, expiration, 401). */
+export function onSessionChange(handler: (detail: SessionChangeDetail) => void): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const listener = (event: Event) => handler((event as CustomEvent<SessionChangeDetail>).detail);
+  window.addEventListener(SESSION_EVENT, listener);
+  return () => window.removeEventListener(SESSION_EVENT, listener);
+}
 
 function sessionExpiry(token: string): number | null {
   try {
@@ -29,6 +61,8 @@ export function getSessionToken(): string {
     const expiresAt = sessionExpiry(token);
     if (expiresAt === null || expiresAt <= Date.now()) {
       window.localStorage.removeItem(SESSION_TOKEN_KEY);
+      expiredFlag = true;
+      emitSessionChange({ active: false, reason: 'expired' });
       return '';
     }
     return token;
@@ -40,28 +74,37 @@ export function getSessionToken(): string {
 export function setSessionToken(token: string): void {
   try {
     const clean = token.trim();
-    if (clean) window.localStorage.setItem(SESSION_TOKEN_KEY, clean);
-    else window.localStorage.removeItem(SESSION_TOKEN_KEY);
+    if (clean) {
+      window.localStorage.setItem(SESSION_TOKEN_KEY, clean);
+      emitSessionChange({ active: true });
+    } else {
+      window.localStorage.removeItem(SESSION_TOKEN_KEY);
+    }
   } catch {
     // localStorage indisponible : aucune session conservée.
   }
 }
 
-export function clearSessionToken(): void {
+export function clearSessionToken(reason: SessionEndReason = 'signout'): void {
+  let hadToken = false;
   try {
+    hadToken = Boolean(window.localStorage.getItem(SESSION_TOKEN_KEY));
     window.localStorage.removeItem(SESSION_TOKEN_KEY);
   } catch {
     // Rien à effacer.
   }
+  if (hadToken) emitSessionChange({ active: false, reason });
 }
 
 export function hasSession(): boolean {
   return getSessionToken().length > 0;
 }
 
-/** Efface le jeton de session quand le backend répond 401. */
+/** Efface le jeton de session quand le backend répond 401 et prévient l'interface. */
 export function handleUnauthorized(response: Response): void {
-  if (response.status === 401) clearSessionToken();
+  if (response.status !== 401) return;
+  const token = getSessionToken();
+  if (token) clearSessionToken('unauthorized');
 }
 
 export function getBackendToken(): string {

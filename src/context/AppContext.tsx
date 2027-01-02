@@ -49,6 +49,14 @@ import {
 } from '../types';
 import { createDemoFinance } from '../lib/demo';
 import { fetchFinaryStatus, syncFinary } from '../lib/finary';
+import { testAiConnection } from '../lib/ai';
+import { consumeExpiredSessionFlag, getBackendToken, hasSession, onSessionChange } from '../lib/backendAuth';
+import {
+  IDLE_FINARY_AUTO_SYNC,
+  resolveAutoAiConfig,
+  shouldReplaceFinance,
+  type FinaryAutoSyncState,
+} from '../lib/autoSetup';
 import { parseISODate, formatTime, isValidISODate, toNumber, todayISO, uid } from '../lib/format';
 import { clearDocuments } from '../lib/db';
 import { DEFAULT_NEWS_SOURCES } from '../lib/rss';
@@ -507,6 +515,13 @@ interface AppContextValue {
   exportBackup: () => BackupPayload;
   importBackup: (raw: unknown) => { ok: boolean; error?: string };
   resetAll: () => Promise<void>;
+
+  /** Session Google active (jeton valide dans le stockage local). */
+  sessionActive: boolean;
+  /** Vrai après une session expirée ou refusée (401) : reconnexion Google à proposer. */
+  sessionExpired: boolean;
+  /** État de la synchronisation Finary automatique (sans clic). */
+  finaryAutoSync: FinaryAutoSyncState;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -742,31 +757,155 @@ export function AppProvider({ children }: { children: ReactNode }) {
     removeKey(STORAGE_KEYS.reminded);
   }, [blocked, setFinance]);
 
-  // Synchronisation Finary automatique à chaque ouverture du site (refresh compris).
-  useEffect(() => {
-    const backendUrl = settings.finary.backendUrl.trim().replace(/\/+$/, '');
-    if (!backendUrl || presentationRef.current) return;
-    let cancelled = false;
-    (async () => {
+  // -------------------------------------------------------------------------
+  // Branchement automatique (session Google ou jeton de secours)
+  // -------------------------------------------------------------------------
+
+  const [sessionActive, setSessionActive] = useState<boolean>(() => hasSession());
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [finaryAutoSync, setFinaryAutoSync] = useState<FinaryAutoSyncState>(IDLE_FINARY_AUTO_SYNC);
+  const finarySyncRunningRef = useRef(false);
+  const aiTestRunningRef = useRef(false);
+  const lastAiTestKeyRef = useRef('');
+
+  const autoConnect = useCallback(
+    async (force = false): Promise<void> => {
+      if (presentationRef.current) return;
+      // Sans session ni jeton de secours : aucune synchronisation.
+      if (!hasSession() && !getBackendToken()) return;
+
+      // IA : uniquement avec une session Google valide.
+      if (hasSession()) {
+        const current = settingsRef.current;
+        const resolved = resolveAutoAiConfig(current.ai);
+        if (resolved.changed) {
+          setSettings((previous) => ({
+            ...previous,
+            ai: {
+              ...previous.ai,
+              baseUrl: previous.ai.baseUrl.trim() ? previous.ai.baseUrl : resolved.baseUrl,
+              model: previous.ai.model.trim() ? previous.ai.model : resolved.model,
+              status: 'unverified',
+              error: null,
+              lastCheckedAt: null,
+            },
+          }));
+        }
+        // Vérifie le point de terminaison (GET /models), sans envoyer de message à Gemini.
+        const aiKey = `${resolved.baseUrl}|${resolved.model}`;
+        if ((force || lastAiTestKeyRef.current !== aiKey) && !aiTestRunningRef.current) {
+          lastAiTestKeyRef.current = aiKey;
+          aiTestRunningRef.current = true;
+          void (async () => {
+            try {
+              const result = await testAiConnection({ baseUrl: resolved.baseUrl, model: resolved.model });
+              const checkedAt = new Date().toISOString();
+              if (result.models.length === 0 || result.models.includes(resolved.model)) {
+                updateAi({ status: 'connected', error: null, lastCheckedAt: checkedAt });
+              } else {
+                updateAi({
+                  status: 'error',
+                  error: `Le modèle « ${resolved.model} » n’est pas annoncé par le serveur.`,
+                  lastCheckedAt: checkedAt,
+                });
+              }
+            } catch (err) {
+              updateAi({
+                status: 'error',
+                error: err instanceof Error ? err.message : 'Erreur inconnue.',
+                lastCheckedAt: new Date().toISOString(),
+              });
+            } finally {
+              aiTestRunningRef.current = false;
+            }
+          })();
+        }
+      }
+
+      // Finary : statut puis synchronisation, une seule à la fois.
+      const backendUrl = settingsRef.current.finary.backendUrl.trim().replace(/\/+$/, '');
+      if (!backendUrl || finarySyncRunningRef.current) return;
+      finarySyncRunningRef.current = true;
+      setFinaryAutoSync((previous) => ({ ...previous, status: 'running', error: null, message: null }));
       try {
         const status = await fetchFinaryStatus(backendUrl);
-        if (cancelled || status.status !== 'connected') return;
-        const current = financeRef.current;
-        const isEmpty = current.holdings.length === 0 && current.liabilities.length === 0 && current.snapshots.length === 0 && current.transactions.length === 0;
+        const lastSyncAt = status.lastSyncAt ?? null;
+        if (status.status !== 'connected') {
+          setFinaryAutoSync({
+            status: 'error',
+            lastSyncAt,
+            error: status.error ?? 'Finary n’est pas connecté sur le backend.',
+            message: null,
+          });
+          return;
+        }
         // Ne remplace jamais des données saisies à la main : seulement une source Finary ou des données vides.
-        if (current.sourceLabel !== 'Finary' && !isEmpty) return;
+        if (!shouldReplaceFinance(financeRef.current)) {
+          setFinaryAutoSync({
+            status: 'skipped',
+            lastSyncAt,
+            error: null,
+            message: 'Synchronisation Finary ignorée : des données saisies à la main sont conservées.',
+          });
+          return;
+        }
         const result = await syncFinary(backendUrl);
-        if (cancelled) return;
         setFinanceBase(result.finance);
         writeJSON(`${STORAGE_KEYS.settings}.finary.connection`, { ...result.connection, scopes: status.scopes });
-      } catch {
-        // Backend injoignable : les données locales déjà enregistrées restent affichées.
+        setFinaryAutoSync({
+          status: 'done',
+          lastSyncAt: result.connection.lastSyncAt,
+          error: null,
+          message: null,
+        });
+      } catch (err) {
+        setFinaryAutoSync((previous) => ({
+          status: 'error',
+          lastSyncAt: previous.lastSyncAt,
+          error: err instanceof Error ? err.message : 'Erreur inconnue.',
+          message: null,
+        }));
+      } finally {
+        finarySyncRunningRef.current = false;
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [settings.finary.backendUrl]);
+    },
+    [setFinanceBase, setSettings, updateAi],
+  );
+
+  // Changements de session : connexion Google réussie, déconnexion, expiration ou 401.
+  useEffect(() => {
+    return onSessionChange((detail) => {
+      setSessionActive(detail.active);
+      if (detail.active) {
+        setSessionExpired(false);
+        void autoConnect(true);
+      } else if (detail.reason === 'unauthorized' || detail.reason === 'expired') {
+        setSessionExpired(true);
+        toast('Session expirée ou refusée par le backend. Reconnectez-vous avec Google dans Paramètres → Compte Google.', 'error');
+      } else if (detail.reason === 'signout') {
+        setSessionExpired(false);
+      }
+    });
+  }, [autoConnect, toast]);
+
+  // À l’ouverture du site : branchement automatique si une session valide existe déjà.
+  useEffect(() => {
+    const active = hasSession();
+    setSessionActive(active);
+    if (active) {
+      setSessionExpired(false);
+      void autoConnect(false);
+    } else if (consumeExpiredSessionFlag()) {
+      setSessionExpired(true);
+      toast('Session expirée. Reconnectez-vous avec Google dans Paramètres → Compte Google.', 'error');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Synchronisation Finary automatique à chaque changement d’URL du backend.
+  useEffect(() => {
+    void autoConnect(false);
+  }, [settings.finary.backendUrl, autoConnect]);
 
   // -------------------------------------------------------------------------
   // Agenda : rappels navigateur (si autorisés et activés)
@@ -1154,6 +1293,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       exportBackup,
       importBackup,
       resetAll,
+      sessionActive,
+      sessionExpired,
+      finaryAutoSync,
     }),
     [
       settings,
@@ -1192,6 +1334,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       exportBackup,
       importBackup,
       resetAll,
+      sessionActive,
+      sessionExpired,
+      finaryAutoSync,
     ],
   );
 

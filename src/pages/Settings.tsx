@@ -33,7 +33,7 @@ import {
   testAiConnection,
 } from '../lib/ai';
 import { normalizeBackendUrl } from '../lib/finary';
-import { getBackendToken, setBackendToken, setSessionToken, clearSessionToken, hasSession } from '../lib/backendAuth';
+import { getBackendToken, setBackendToken, setSessionToken, clearSessionToken, hasSession, onSessionChange } from '../lib/backendAuth';
 import { fetchGoogleAuthConfig, loadGoogleIdentity, signInWithGoogle, type GoogleAuthConfig } from '../lib/googleAuth';
 import { isValidFeedUrl } from '../lib/rss';
 import {
@@ -162,6 +162,9 @@ export default function Settings() {
     exportBackup,
     importBackup,
     resetAll,
+    sessionActive,
+    sessionExpired,
+    finaryAutoSync,
     toast,
   } = useApp();
   const [searchParams] = useSearchParams();
@@ -253,7 +256,8 @@ export default function Settings() {
 
   useEffect(() => {
     setGoogleSignedIn(hasSession());
-  }, [googleBackend]);
+    return onSessionChange((detail) => setGoogleSignedIn(detail.active));
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -954,6 +958,34 @@ export default function Settings() {
                 {googleBusy && <span className="text-[11px] text-muted">Connexion en cours…</span>}
               </div>
 
+              {sessionExpired && !googleSignedIn && (
+                <p className="rounded-xl border border-negative/25 bg-negative/[0.06] px-3.5 py-3 text-xs leading-relaxed text-red-100" role="alert">
+                  Session expirée ou refusée par le backend (401). Reconnectez-vous avec Google ci-dessous.
+                </p>
+              )}
+
+              {finaryAutoSync.status !== 'idle' && (
+                <p
+                  className={clsx(
+                    'rounded-xl border px-3.5 py-3 text-xs leading-relaxed',
+                    finaryAutoSync.status === 'error'
+                      ? 'border-negative/25 bg-negative/[0.06] text-red-100'
+                      : finaryAutoSync.status === 'skipped'
+                        ? 'border-amber-400/25 bg-amber-400/[0.05] text-amber-100'
+                        : 'border-border/70 bg-white/[0.025] text-muted',
+                  )}
+                  role="status"
+                >
+                  {finaryAutoSync.status === 'running'
+                    ? 'Synchronisation en cours…'
+                    : finaryAutoSync.status === 'done'
+                      ? `Dernière synchronisation : ${finaryAutoSync.lastSyncAt ? formatDateTime(finaryAutoSync.lastSyncAt) : 'date inconnue'}`
+                      : finaryAutoSync.status === 'skipped'
+                        ? `${finaryAutoSync.message ?? 'Synchronisation Finary ignorée.'}${finaryAutoSync.lastSyncAt ? ` Dernière synchronisation : ${formatDateTime(finaryAutoSync.lastSyncAt)}.` : ''}`
+                        : `Synchronisation impossible : ${finaryAutoSync.error ?? 'erreur inconnue'}${finaryAutoSync.lastSyncAt ? ` Dernière synchronisation : ${formatDateTime(finaryAutoSync.lastSyncAt)}.` : ''}`}
+                </p>
+              )}
+
               {googleConfig === null && !googleError && (
                 <p className="text-xs text-muted">Vérification de la connexion Google…</p>
               )}
@@ -1046,7 +1078,7 @@ export default function Settings() {
                 </div>
                 <div className="sm:col-span-2">
                   <label htmlFor="settings-ai-token" className="label">
-                    Jeton d’accès du backend — facultatif
+                    Jeton d’accès du backend — {sessionActive ? 'facultatif (session Google active)' : 'facultatif'}
                   </label>
                   <input
                     id="settings-ai-token"
@@ -1059,7 +1091,9 @@ export default function Settings() {
                     autoComplete="off"
                   />
                   <p className="mt-1.5 text-[11px] leading-relaxed text-muted">
-                    Nécessaire pour un backend protégé (Cloud Run). Le jeton reste uniquement dans cet onglet et disparaît à sa fermeture. Il est envoyé à votre backend, jamais à Gemini.
+                    {sessionActive
+                      ? 'Votre session Google est active : ce jeton est facultatif, laissez le champ vide. Il ne sert qu’en secours (AGENT_IA_TOKEN).'
+                      : 'Nécessaire pour un backend protégé (Cloud Run) sans session Google. Le jeton reste uniquement dans cet onglet et disparaît à sa fermeture. Il est envoyé à votre backend, jamais à Gemini.'}
                   </p>
                 </div>
                 <div>
