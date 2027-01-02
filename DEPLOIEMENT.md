@@ -28,18 +28,18 @@ gcloud services enable secretmanager.googleapis.com --project <PROJET>
 openssl rand -hex 32 | tr -d '\n' | gcloud secrets create Agent-IA-access-token --data-file=- --project <PROJET>
 
 # Clé Gemini créée sur https://aistudio.google.com/apikey
-printf '%s' '<CLE_GEMINI>' | gcloud secrets create gemini-api-key --data-file=- --project <PROJET>
+printf '%s' '<CLE_GEMINI>' | gcloud secrets create Agent-IA-gemini-key --data-file=- --project <PROJET>
 ```
 
 Pour ne pas laisser la clé dans l'historique, préfère une saisie interactive :
-`read -rs CLE && printf '%s' "$CLE" | gcloud secrets create gemini-api-key --data-file=- && unset CLE`
+`read -rs CLE && printf '%s' "$CLE" | gcloud secrets create Agent-IA-gemini-key --data-file=- && unset CLE`
 
 ## 3. Autoriser le compte de service Cloud Run à lire les secrets
 
 ```bash
 PROJECT_NUMBER=$(gcloud projects describe <PROJET> --format='value(projectNumber)')
 SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
-for SECRET in Agent-IA-access-token gemini-api-key; do
+for SECRET in Agent-IA-access-token Agent-IA-gemini-key; do
   gcloud secrets add-iam-policy-binding "$SECRET" \
     --member="serviceAccount:${SA}" \
     --role="roles/secretmanager.secretAccessor" \
@@ -58,7 +58,7 @@ gcloud run deploy jarvis-backend \
   --region europe-west1 \
   --allow-unauthenticated \
   --min-instances 0 --max-instances 1 \
-  --set-secrets AGENT_IA_TOKEN=Agent-IA-access-token:latest,GEMINI_API_KEY=gemini-api-key:latest \
+  --set-secrets AGENT_IA_TOKEN=Agent-IA-access-token:1,GEMINI_API_KEY=Agent-IA-gemini-key:1 \
   --set-env-vars FINARY_BACKEND_URL=https://<URL-DU-SERVICE>
 ```
 
