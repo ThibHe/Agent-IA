@@ -12,6 +12,8 @@ import {
   Link2,
   Loader2,
   Lock,
+  LogIn,
+  LogOut,
   Palette,
   Presentation,
   Rss,
@@ -31,7 +33,8 @@ import {
   testAiConnection,
 } from '../lib/ai';
 import { normalizeBackendUrl } from '../lib/finary';
-import { getBackendToken, setBackendToken } from '../lib/backendAuth';
+import { getBackendToken, setBackendToken, setSessionToken, clearSessionToken, hasSession } from '../lib/backendAuth';
+import { fetchGoogleAuthConfig, loadGoogleIdentity, signInWithGoogle, type GoogleAuthConfig } from '../lib/googleAuth';
 import { isValidFeedUrl } from '../lib/rss';
 import {
   clamp,
@@ -44,10 +47,11 @@ import { isRecord } from '../lib/storage';
 import { useReducedMotion } from '../hooks/useReducedMotion';
 import { Badge, ConfirmDialog, PageHeader, type BadgeTone } from '../components/ui';
 
-type SectionId = 'identite' | 'apparence' | 'presentation' | 'ia' | 'finary' | 'n8n' | 'rss' | 'donnees' | 'stockage' | 'notifications';
+type SectionId = 'identite' | 'apparence' | 'presentation' | 'compte' | 'ia' | 'finary' | 'n8n' | 'rss' | 'donnees' | 'stockage' | 'notifications';
 
 const SECTIONS: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'identite', label: 'Identité', icon: UserRound },
+  { id: 'compte', label: 'Compte Google', icon: LogIn },
   { id: 'apparence', label: 'Apparence', icon: Palette },
   { id: 'presentation', label: 'Sécurité & présentation', icon: Lock },
   { id: 'ia', label: 'Connexion IA', icon: BrainCircuit },
@@ -235,6 +239,101 @@ export default function Settings() {
     if (!identityValid) return;
     updateSettings({ assistantName: nameDraft.trim().slice(0, 40), tagline: taglineDraft.trim().slice(0, 120) });
     toast('Identité enregistrée. Le nom est mis à jour partout dans l’application.', 'success');
+  };
+
+  // -------------------------------------------------------------------------
+  // Compte Google (Google Identity Services)
+  // -------------------------------------------------------------------------
+  const googleBackend = normalizeBackendUrl(settings.finary.backendUrl);
+  const [googleConfig, setGoogleConfig] = useState<GoogleAuthConfig | null>(null);
+  const [googleError, setGoogleError] = useState('');
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [googleSignedIn, setGoogleSignedIn] = useState(() => hasSession());
+  const googleButtonRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setGoogleSignedIn(hasSession());
+  }, [googleBackend]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setGoogleConfig(null);
+    setGoogleError('');
+    if (!googleBackend) {
+      setGoogleConfig({ enabled: false, clientId: null, error: 'URL du backend non configurée.' });
+      return;
+    }
+    fetchGoogleAuthConfig(googleBackend)
+      .then((config) => {
+        if (!cancelled) setGoogleConfig(config);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setGoogleConfig({ enabled: false, clientId: null, error: null });
+        setGoogleError(errorMessage(error));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [googleBackend]);
+
+  useEffect(() => {
+    if (!googleConfig?.enabled || !googleConfig.clientId || googleSignedIn) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const api = await loadGoogleIdentity();
+        if (cancelled || !googleButtonRef.current) return;
+        googleButtonRef.current.innerHTML = '';
+        api.initialize({
+          client_id: googleConfig.clientId as string,
+          callback: (response) => {
+            const credential = response.credential;
+            if (!credential) {
+              setGoogleError('Réponse Google sans jeton d’identité.');
+              return;
+            }
+            setGoogleBusy(true);
+            setGoogleError('');
+            signInWithGoogle(googleBackend, credential)
+              .then(({ token }) => {
+                setSessionToken(token);
+                setGoogleSignedIn(true);
+                toast('Connexion Google réussie. Jeton de session enregistré pour 7 jours.', 'success');
+              })
+              .catch((error: unknown) => {
+                setGoogleError(errorMessage(error));
+              })
+              .finally(() => setGoogleBusy(false));
+          },
+        });
+        api.renderButton(googleButtonRef.current, {
+          theme: 'filled_black',
+          size: 'large',
+          text: 'signin_with',
+          shape: 'pill',
+          locale: 'fr',
+          width: 280,
+        });
+      } catch (error) {
+        if (!cancelled) setGoogleError(errorMessage(error));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [googleConfig, googleSignedIn, googleBackend, toast]);
+
+  const handleGoogleSignOut = () => {
+    clearSessionToken();
+    setGoogleSignedIn(false);
+    setGoogleError('');
+    try {
+      window.google?.accounts?.id?.disableAutoSelect();
+    } catch {
+      // Service Google non chargé : rien à désactiver.
+    }
+    toast('Déconnecté. Le jeton de session a été effacé de ce navigateur.', 'info');
   };
 
   // -------------------------------------------------------------------------
@@ -838,6 +937,61 @@ export default function Settings() {
                   {presentation ? 'Mode présentation actif' : 'Activer le mode présentation'}
                 </button>
               </div>
+            </div>
+          </SettingsSection>
+
+          {/* Compte Google */}
+          <SettingsSection
+            id="compte"
+            icon={LogIn}
+            title="Compte Google"
+            description={`La connexion Google utilise Google Identity Services et le backend configuré dans Paramètres → Connexion Finary. Le backend vérifie votre identité, puis renvoie un jeton de session valable 7 jours, gardé dans ce navigateur.`}
+          >
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted">Statut :</span>
+                <Badge tone={googleSignedIn ? 'positive' : 'neutral'}>{googleSignedIn ? 'Connecté' : 'Non connecté'}</Badge>
+                {googleBusy && <span className="text-[11px] text-muted">Connexion en cours…</span>}
+              </div>
+
+              {googleConfig === null && !googleError && (
+                <p className="text-xs text-muted">Vérification de la connexion Google…</p>
+              )}
+
+              {googleConfig && !googleConfig.enabled && (
+                <p className="rounded-xl border border-border/70 bg-white/[0.025] px-3.5 py-3 text-xs leading-relaxed text-muted" role="status">
+                  {(googleConfig.error ?? 'Connexion Google non configurée sur le backend.')}
+                </p>
+              )}
+
+              {googleSignedIn ? (
+                <div className="flex flex-wrap items-center gap-3">
+                  <button type="button" className="btn-secondary" onClick={handleGoogleSignOut}>
+                    <LogOut size={16} aria-hidden="true" />
+                    Se déconnecter
+                  </button>
+                  <p className="text-[11px] leading-relaxed text-muted">La déconnexion efface le jeton de session. Pour vous reconnecter, utilisez le bouton Google.</p>
+                </div>
+              ) : (
+                googleConfig?.enabled && (
+                  <div className="space-y-2">
+                    <div ref={googleButtonRef} className="min-h-[44px]" />
+                    <p className="text-[11px] leading-relaxed text-muted">
+                      Un seul compte Google est autorisé, celui défini par ALLOWED_EMAIL sur le backend.
+                    </p>
+                  </div>
+                )
+              )}
+
+              {googleError && (
+                <p className="break-words rounded-xl border border-negative/25 bg-negative/[0.06] px-3.5 py-3 text-xs leading-relaxed text-red-100" role="alert">
+                  {googleError}
+                </p>
+              )}
+
+              <p className="text-[11px] leading-relaxed text-muted">
+                Le jeton de session reste dans le stockage local de ce navigateur. Il est effacé à la déconnexion, à son expiration ou sur une réponse 401 du backend. Il n’est jamais inclus dans les sauvegardes JSON.
+              </p>
             </div>
           </SettingsSection>
 

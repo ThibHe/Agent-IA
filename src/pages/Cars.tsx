@@ -14,7 +14,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { authHeaders } from '../lib/backendAuth';
+import { authHeaders, handleUnauthorized } from '../lib/backendAuth';
 import { normalizeAiBaseUrl } from '../lib/ai';
 import { normalizeBackendUrl } from '../lib/finary';
 import { formatCurrency, formatTimeAgo } from '../lib/format';
@@ -155,6 +155,7 @@ export default function Cars() {
           headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders() },
           body: JSON.stringify(target),
         });
+        handleUnauthorized(response);
         const text = await response.text();
         let payload: unknown = null;
         try {

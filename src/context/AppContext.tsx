@@ -175,7 +175,7 @@ function mergeSettings(raw: unknown): Settings {
 
   const accent: AccentId = r.accent === 'cramoisi' || r.accent === 'custom' ? r.accent : DEFAULT_ACCENT;
   const customAccent = typeof r.customAccent === 'string' && /^#[0-9a-fA-F]{6}$/.test(r.customAccent) ? r.customAccent : DEFAULT_CUSTOM_ACCENT;
-  const baseUrl = typeof aiRaw.baseUrl === 'string' ? aiRaw.baseUrl : '';
+  const baseUrl = typeof aiRaw.baseUrl === 'string' ? aiRaw.baseUrl : DEFAULT_SETTINGS.ai.baseUrl;
   const model = typeof aiRaw.model === 'string' ? aiRaw.model : '';
   const allowedStatuses: AiStatus[] = ['not_configured', 'unverified', 'connected', 'error'];
   let status: AiStatus = allowedStatuses.includes(aiRaw.status as AiStatus) ? (aiRaw.status as AiStatus) : 'unverified';
@@ -197,7 +197,7 @@ function mergeSettings(raw: unknown): Settings {
       error: typeof aiRaw.error === 'string' ? aiRaw.error : null,
     },
     finary: {
-      backendUrl: typeof finaryRaw.backendUrl === 'string' ? finaryRaw.backendUrl : '',
+      backendUrl: typeof finaryRaw.backendUrl === 'string' ? finaryRaw.backendUrl : DEFAULT_SETTINGS.finary.backendUrl,
     },
     security: {
       pinHash: securityRaw.pinHash === null || securityRaw.pinHash === undefined ? null : typeof securityRaw.pinHash === 'string' && securityRaw.pinHash ? securityRaw.pinHash : null,

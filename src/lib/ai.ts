@@ -20,7 +20,7 @@ import {
   portfolioStats,
 } from './finance';
 import { formatCurrency, formatDate, formatPercent } from './format';
-import { authHeaders } from './backendAuth';
+import { authHeaders, handleUnauthorized } from './backendAuth';
 
 export class AiError extends Error {
   constructor(message: string) {
@@ -78,6 +78,7 @@ export async function testAiConnection(ai: Pick<AiSettings, 'baseUrl' | 'model'>
       headers: { Accept: 'application/json', ...authHeaders() },
       signal: controller.signal,
     });
+    handleUnauthorized(response);
     if (!response.ok) throw new AiError(`Le serveur IA a répondu ${response.status} : ${await readError(response)}`);
     let models: string[] = [];
     try {
@@ -142,6 +143,7 @@ export async function requestAiCompletion(
       body: JSON.stringify(payload),
       signal: options.signal,
     });
+    handleUnauthorized(response);
     if (!response.ok) throw new AiError(`Le serveur IA a répondu ${response.status} : ${await readError(response)}`);
     const data = (await response.json()) as {
       choices?: { message?: { content?: string | { type?: string; text?: string }[] } }[];

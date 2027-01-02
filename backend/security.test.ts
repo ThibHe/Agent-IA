@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { createHmac, generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -428,6 +429,192 @@ describe('Persistance Finary chiffrée et Firestore', () => {
       cloud.stop();
       mock.stop();
     }
+  });
+});
+
+describe('Connexion Google et jeton de session', () => {
+  const CLIENT_ID = 'client-test.apps.googleusercontent.com';
+  const ALLOWED_EMAIL = 'proprietaire@example.test';
+  const SESSION_SECRET = 'secret-de-session-de-test-0123456789abcdef';
+  const OTHER_SECRET = 'autre-secret-de-session-0123456789abcdefghij';
+
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const { privateKey: rogueKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const publicJwk = publicKey.export({ format: 'jwk' }) as Record<string, unknown>;
+
+  const certsServer = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch() {
+      return Response.json({ keys: [{ ...publicJwk, kid: 'cle-test', alg: 'RS256', use: 'sig' }] });
+    },
+  });
+  const certsUrl = `http://127.0.0.1:${certsServer.port}/certs`;
+
+  function b64url(value: unknown): string {
+    return Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
+  }
+
+  function idToken(payload: Record<string, unknown>, options: { key?: KeyObject; kid?: string } = {}): string {
+    const header = b64url({ alg: 'RS256', typ: 'JWT', kid: options.kid ?? 'cle-test' });
+    const body = b64url(payload);
+    const signature = cryptoSign('RSA-SHA256', Buffer.from(`${header}.${body}`, 'utf8'), options.key ?? privateKey).toString('base64url');
+    return `${header}.${body}.${signature}`;
+  }
+
+  function validPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+    const now = Math.floor(Date.now() / 1000);
+    return {
+      iss: 'https://accounts.google.com',
+      aud: CLIENT_ID,
+      sub: '1234567890',
+      email: ALLOWED_EMAIL,
+      email_verified: true,
+      iat: now - 10,
+      exp: now + 3600,
+      ...overrides,
+    };
+  }
+
+  let googleServer: RunningServer;
+  let unconfiguredServer: RunningServer;
+
+  beforeAll(async () => {
+    [googleServer, unconfiguredServer] = await Promise.all([
+      startServer(18820, {
+        AGENT_IA_TOKEN: '',
+        GEMINI_API_KEY: FAKE_GEMINI_KEY,
+        GOOGLE_CLIENT_ID: CLIENT_ID,
+        ALLOWED_EMAIL,
+        SESSION_SECRET,
+        GOOGLE_CERTS_URL: certsUrl,
+      }),
+      startServer(18821, { AGENT_IA_TOKEN: TOKEN, GEMINI_API_KEY: FAKE_GEMINI_KEY }),
+    ]);
+  });
+
+  afterAll(() => {
+    googleServer?.stop();
+    unconfiguredServer?.stop();
+    certsServer.stop(true);
+  });
+
+  async function postCredential(credential: string, ip: string) {
+    return fetch(`${googleServer.url}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
+      body: JSON.stringify({ credential }),
+    });
+  }
+
+  test('/api/auth/config est public et renvoie GOOGLE_CLIENT_ID', async () => {
+    const response = await fetch(`${googleServer.url}/api/auth/config`);
+    expect(response.status).toBe(200);
+    const data = (await response.json()) as { enabled?: boolean; clientId?: string | null };
+    expect(data.enabled).toBe(true);
+    expect(data.clientId).toBe(CLIENT_ID);
+  });
+
+  test('sans variables Google : connexion désactivée avec message clair, jamais ouverte', async () => {
+    const config = await fetch(`${unconfiguredServer.url}/api/auth/config`);
+    const data = (await config.json()) as { enabled?: boolean; clientId?: string | null; error?: string | null };
+    expect(data.enabled).toBe(false);
+    expect(data.clientId).toBeNull();
+    expect(data.error ?? '').toContain('GOOGLE_CLIENT_ID');
+
+    const attempt = await fetch(`${unconfiguredServer.url}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential: idToken(validPayload()) }),
+    });
+    expect(attempt.status).toBe(503);
+    const body = (await attempt.text()) as string;
+    expect(body).not.toContain(SESSION_SECRET);
+  });
+
+  test('jeton Google valide : renvoie une session acceptée sur les routes protégées', async () => {
+    const response = await postCredential(idToken(validPayload()), '198.51.100.201');
+    expect(response.status).toBe(200);
+    const data = (await response.json()) as { token?: string; expiresAt?: string };
+    expect(typeof data.token).toBe('string');
+    expect(data.token?.split('.')).toHaveLength(3);
+    const body = JSON.stringify(data);
+    expect(body).not.toContain(ALLOWED_EMAIL);
+    expect(body).not.toContain(SESSION_SECRET);
+    expect(body).not.toContain('1234567890');
+
+    const ok = await fetch(`${googleServer.url}/api/ai/models`, { headers: { Authorization: `Bearer ${data.token}` } });
+    expect(ok.status).toBe(200);
+
+    // Jeton de session falsifié (signature modifiée) : refusé.
+    const parts = (data.token as string).split('.');
+    const forged = `${parts[0]}.${parts[1]}.${parts[2].slice(0, -2)}${parts[2].endsWith('AA') ? 'BB' : 'AA'}`;
+    const refused = await fetch(`${googleServer.url}/api/ai/models`, { headers: { Authorization: `Bearer ${forged}` } });
+    expect(refused.status).toBe(401);
+
+    // Jeton de session signé avec un autre secret : refusé.
+    const wrongHeader = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' }), 'utf8').toString('base64url');
+    const wrongPayload = Buffer.from(
+      JSON.stringify({ sub: 'jarvis-session', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 }),
+      'utf8',
+    ).toString('base64url');
+    const wrongSignature = createHmac('sha256', OTHER_SECRET).update(`${wrongHeader}.${wrongPayload}`).digest('base64url');
+    const wrongSession = await fetch(`${googleServer.url}/api/ai/models`, {
+      headers: { Authorization: `Bearer ${wrongHeader}.${wrongPayload}.${wrongSignature}` },
+    });
+    expect(wrongSession.status).toBe(401);
+  });
+
+  test('mauvais email : refusé (401)', async () => {
+    const response = await postCredential(idToken(validPayload({ email: 'intrus@example.test' })), '198.51.100.202');
+    expect(response.status).toBe(401);
+    expect(((await response.json()) as { error?: string }).error ?? '').toContain('non autorisé');
+  });
+
+  test('email non vérifié : refusé (401)', async () => {
+    const response = await postCredential(idToken(validPayload({ email_verified: false })), '198.51.100.203');
+    expect(response.status).toBe(401);
+  });
+
+  test('mauvaise audience : refusé (401)', async () => {
+    const response = await postCredential(idToken(validPayload({ aud: 'autre-client.apps.googleusercontent.com' })), '198.51.100.204');
+    expect(response.status).toBe(401);
+    expect(((await response.json()) as { error?: string }).error ?? '').toContain('autre application');
+  });
+
+  test('jeton expiré : refusé (401)', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const response = await postCredential(idToken(validPayload({ iat: now - 7200, exp: now - 60 })), '198.51.100.205');
+    expect(response.status).toBe(401);
+    expect(((await response.json()) as { error?: string }).error ?? '').toContain('expiré');
+  });
+
+  test('signature falsifiée : refusé (401)', async () => {
+    const badKey = await postCredential(idToken(validPayload(), { key: rogueKey }), '198.51.100.206');
+    expect(badKey.status).toBe(401);
+    expect(((await badKey.json()) as { error?: string }).error ?? '').toContain('Signature');
+
+    // Charge utile modifiée après signature (email remplacé par l'email autorisé).
+    const valid = idToken(validPayload({ email: 'intrus@example.test' }));
+    const parts = valid.split('.');
+    const tamperedPayload = b64url(validPayload());
+    const tampered = `${parts[0]}.${tamperedPayload}.${parts[2]}`;
+    const badPayload = await postCredential(tampered, '198.51.100.207');
+    expect(badPayload.status).toBe(401);
+
+    const garbage = await postCredential('pas.un.jeton', '198.51.100.208');
+    expect(garbage.status).toBe(401);
+  });
+
+  test('limite de débit sur /api/auth/google : 429 après 10 tentatives par minute', async () => {
+    const ip = '203.0.113.77';
+    for (let index = 0; index < 10; index += 1) {
+      const response = await postCredential('pas.un.jeton', ip);
+      expect(response.status).toBe(401);
+    }
+    const limited = await postCredential('pas.un.jeton', ip);
+    expect(limited.status).toBe(429);
+    expect(((await limited.json()) as { error?: string }).error ?? '').toContain('Trop de tentatives');
   });
 });
 

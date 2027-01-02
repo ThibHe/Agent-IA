@@ -18,6 +18,7 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createFirestoreBackend, type CloudStoreBackend } from './finary-store.ts';
+import { createSessionToken, isSessionSecretValid, verifyGoogleIdToken, verifySessionToken } from './google-auth.ts';
 
 // Cloud Run fournit PORT (8080 par défaut) et exige une écoute sur 0.0.0.0.
 const PORT = Number(process.env.PORT ?? process.env.FINARY_BACKEND_PORT ?? 8787);
@@ -35,6 +36,19 @@ const AUTH_TOKEN = (
   process.env.JARVIS_TOKEN ??
   ''
 ).trim();
+// Connexion Google : toujours désactivée si une variable manque ou est invalide.
+// Aucun email ni secret en dur dans le dépôt : tout vient de l'environnement.
+const GOOGLE_CLIENT_ID = (process.env.GOOGLE_CLIENT_ID ?? '').trim();
+const ALLOWED_EMAIL = (process.env.ALLOWED_EMAIL ?? '').trim().toLowerCase();
+const SESSION_SECRET = (process.env.SESSION_SECRET ?? '').trim();
+const GOOGLE_AUTH_ERROR = !GOOGLE_CLIENT_ID
+  ? 'Connexion Google désactivée : GOOGLE_CLIENT_ID manquant sur le backend.'
+  : !ALLOWED_EMAIL
+    ? 'Connexion Google désactivée : ALLOWED_EMAIL manquant sur le backend.'
+    : !isSessionSecretValid(SESSION_SECRET)
+      ? 'Connexion Google désactivée : SESSION_SECRET manquant ou trop court (32 octets minimum).'
+      : null;
+const GOOGLE_AUTH_ENABLED = GOOGLE_AUTH_ERROR === null;
 // Clé Gemini : uniquement côté serveur, jamais renvoyée ni journalisée.
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY ?? '').trim();
 const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -203,12 +217,18 @@ function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(left, right);
 }
 
-function isAuthorized(request: Request): boolean {
-  if (!AUTH_TOKEN) return false;
+function bearerToken(request: Request): string | null {
   const header = request.headers.get('authorization') ?? '';
   const match = /^Bearer\s+(.+)$/i.exec(header);
-  if (!match) return false;
-  return safeEqual(match[1].trim(), AUTH_TOKEN);
+  return match ? match[1].trim() : null;
+}
+
+/** Accepte le jeton de session Google (HMAC) ou AGENT_IA_TOKEN comme accès de secours. */
+function isAuthorized(request: Request): boolean {
+  const token = bearerToken(request);
+  if (!token) return false;
+  if (AUTH_TOKEN && safeEqual(token, AUTH_TOKEN)) return true;
+  return GOOGLE_AUTH_ENABLED && verifySessionToken(token, SESSION_SECRET);
 }
 
 function clientIp(request: Request): string {
@@ -1499,13 +1519,46 @@ const server = Bun.serve({
       // /api/finary/authorize est ouvert dans un nouvel onglet (sans en-tête) : il vérifie
       // lui-même un ticket à usage unique ou un jeton Bearer, juste en dessous.
       const isOAuthAuthorize = url.pathname === '/api/finary/authorize' && request.method === 'GET';
-      if (url.pathname.startsWith('/api/') && !isOAuthCallback && !isOAuthAuthorize) {
-        if (!AUTH_TOKEN) {
+      // Routes publiques de connexion Google : config (identifiant client) et échange du jeton d’identité.
+      const isAuthConfig = url.pathname === '/api/auth/config' && request.method === 'GET';
+      const isAuthGoogle = url.pathname === '/api/auth/google' && request.method === 'POST';
+      if (url.pathname.startsWith('/api/') && !isOAuthCallback && !isOAuthAuthorize && !isAuthConfig && !isAuthGoogle) {
+        if (!AUTH_TOKEN && !GOOGLE_AUTH_ENABLED) {
           return withCors(json({ error: 'Authentification non configurée sur le backend (AGENT_IA_TOKEN manquant).' }, 503));
         }
         if (!isAuthorized(request)) {
           return withCors(json({ error: 'Jeton d’accès manquant ou invalide.' }, 401));
         }
+      }
+
+      if (isAuthConfig) {
+        return withCors(
+          json({
+            enabled: GOOGLE_AUTH_ENABLED,
+            clientId: GOOGLE_AUTH_ENABLED ? GOOGLE_CLIENT_ID : null,
+            error: GOOGLE_AUTH_ERROR,
+          }),
+        );
+      }
+
+      if (isAuthGoogle) {
+        if (!GOOGLE_AUTH_ENABLED) {
+          return withCors(json({ error: GOOGLE_AUTH_ERROR }, 503));
+        }
+        if (!allowRequest(`google:${clientIp(request)}`, 10)) {
+          return withCors(json({ error: 'Trop de tentatives de connexion. Réessayez dans une minute.' }, 429));
+        }
+        const parsed = await readJsonBody(request, 8 * 1024);
+        if (!parsed.ok) return withCors(json({ error: parsed.message }, parsed.status));
+        const body = (parsed.value && typeof parsed.value === 'object' ? parsed.value : {}) as Record<string, unknown>;
+        const credential = typeof body.credential === 'string' ? body.credential : '';
+        const check = await verifyGoogleIdToken(credential, { clientId: GOOGLE_CLIENT_ID, allowedEmail: ALLOWED_EMAIL });
+        if (!check.ok) {
+          return withCors(json({ error: check.reason }, 401));
+        }
+        const session = createSessionToken(SESSION_SECRET);
+        // Aucun jeton ni email n’est journalisé.
+        return withCors(json({ token: session.token, expiresAt: session.expiresAt }));
       }
 
       // Stockage Firestore illisible : erreur claire, aucune lecture ni écriture du store.
@@ -1659,5 +1712,6 @@ console.log(`Backend JARVIS prêt sur ${PUBLIC_URL} (écoute ${HOSTNAME}:${PORT}
 console.log(`Santé : ${PUBLIC_URL}/health`);
 console.log(`Autorisation Finary : ${PUBLIC_URL}/api/finary/authorize`);
 console.log(AUTH_TOKEN ? 'Authentification par jeton activée.' : 'ATTENTION : AGENT_IA_TOKEN absent, routes /api refusées (503).');
+console.log(GOOGLE_AUTH_ENABLED ? 'Connexion Google activée.' : `ATTENTION : ${GOOGLE_AUTH_ERROR}`);
 console.log(GEMINI_API_KEY ? 'Façade Gemini activée.' : 'GEMINI_API_KEY absent : routes /api/ai indisponibles (503).');
 console.log(`Données Finary : ${DATA_FILE} (hors Git).`);

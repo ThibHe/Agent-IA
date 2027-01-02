@@ -1,4 +1,4 @@
-import { NavLink, useLocation } from 'react-router-dom';
+import { NavLink } from 'react-router-dom';
 import clsx from 'clsx';
 import {
   BrainCircuit,
@@ -6,6 +6,7 @@ import {
   Car,
   Landmark,
   LayoutDashboard,
+  Link2,
   Mail,
   Newspaper,
   PanelLeftClose,
@@ -30,6 +31,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/assistant', label: 'Assistant IA', icon: BrainCircuit },
   { to: '/patrimoine', label: 'Patrimoine', icon: Landmark },
+  { to: '/finary', label: 'Finary', icon: Link2 },
   { to: '/agenda', label: 'Agenda', icon: CalendarDays },
   { to: '/emails', label: 'Emails', icon: Mail },
   { to: '/actualites', label: 'Actualités', icon: Newspaper },
@@ -50,7 +52,6 @@ function SidebarContent({
   mobile?: boolean;
 }) {
   const { settings, finance } = useApp();
-  const location = useLocation();
   const isCollapsed = mobile ? false : collapsed;
 
   return (
@@ -104,7 +105,7 @@ function SidebarContent({
                 clsx(
                   'nav-item',
                   isCollapsed && 'justify-center px-0',
-                  (isActive || (item.to === '/patrimoine' && location.pathname.startsWith('/finary'))) && 'nav-item-active',
+                  isActive && 'nav-item-active',
                 )
               }
             >

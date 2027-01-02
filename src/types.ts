@@ -288,6 +288,11 @@ export const ACCENTS: Record<'cramoisi', { label: string; accent: string; bright
 export const DEFAULT_ACCENT: AccentId = 'cramoisi';
 export const DEFAULT_CUSTOM_ACCENT = '#e11d48';
 
+/** URL du backend Cloud Run par défaut (modifiable dans Paramètres). */
+export const DEFAULT_BACKEND_URL = 'https://agent-ia-backend-73115442485.europe-west1.run.app';
+/** Point de terminaison IA par défaut (backend + /api/ai). */
+export const DEFAULT_AI_BASE_URL = `${DEFAULT_BACKEND_URL}/api/ai`;
+
 export type WidgetId = 'appointments' | 'tasks' | 'emails' | 'news' | 'automations';
 
 export interface WidgetConfig {
@@ -354,7 +359,7 @@ export const DEFAULT_SETTINGS: Settings = {
   density: 'comfortable',
   reduceMotion: false,
   ai: {
-    baseUrl: '',
+    baseUrl: DEFAULT_AI_BASE_URL,
     model: '',
     temperature: 0.4,
     status: 'not_configured',
@@ -362,7 +367,7 @@ export const DEFAULT_SETTINGS: Settings = {
     error: null,
   },
   finary: {
-    backendUrl: '',
+    backendUrl: DEFAULT_BACKEND_URL,
   },
   security: {
     pinHash: null,
