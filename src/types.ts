@@ -206,6 +206,25 @@ export interface AiSettings {
   sharePersonal: boolean;
 }
 
+export type AiActionStatus = 'pending' | 'done' | 'cancelled' | 'error';
+
+/** Action proposée par l'IA sur une tâche ou un évènement (jamais exécutée sans confirmation). */
+export interface AiAction {
+  id: string;
+  toolCallId: string;
+  /** Nom de l'outil (ex. create_task, update_event...). */
+  kind: string;
+  /** Arguments validés et normalisés (dates ISO, heures HH:MM...). */
+  args: Record<string, unknown>;
+  /** Détails lisibles affichés dans la carte. */
+  details: string[];
+  status: AiActionStatus;
+  error?: string;
+  result?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -213,6 +232,8 @@ export interface ChatMessage {
   createdAt: string;
   mode: AiMode;
   error?: boolean;
+  /** Actions proposées par l'IA, à confirmer ou annuler. */
+  actions?: AiAction[];
 }
 
 export interface Conversation {

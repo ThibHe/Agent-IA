@@ -70,6 +70,7 @@ import {
 import { parseISODate, formatTime, isValidISODate, toNumber, todayISO, uid } from '../lib/format';
 import { clearDocuments } from '../lib/db';
 import { DEFAULT_NEWS_SOURCES } from '../lib/rss';
+import { normalizeAiActions } from '../lib/aiActions';
 import {
   STORAGE_KEYS,
   asArray,
@@ -390,6 +391,7 @@ function loadChat(): ChatState {
           createdAt: typeof message.createdAt === 'string' ? message.createdAt : new Date().toISOString(),
           mode: typeof message.mode === 'string' && message.mode in AI_MODES ? (message.mode as AiMode) : 'general',
           error: message.error === true,
+          actions: normalizeAiActions(message.actions),
         }));
       const mode = typeof conversation.mode === 'string' && conversation.mode in AI_MODES ? (conversation.mode as AiMode) : 'general';
       return {
@@ -1405,6 +1407,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             createdAt: typeof message.createdAt === 'string' ? message.createdAt : new Date().toISOString(),
             mode: typeof message.mode === 'string' && message.mode in AI_MODES ? (message.mode as AiMode) : ('general' as AiMode),
             error: message.error === true,
+            actions: normalizeAiActions(message.actions),
           })),
         createdAt: typeof conversation.createdAt === 'string' ? conversation.createdAt : new Date().toISOString(),
         updatedAt: typeof conversation.updatedAt === 'string' ? conversation.updatedAt : new Date().toISOString(),

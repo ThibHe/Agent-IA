@@ -53,7 +53,7 @@ const GOOGLE_AUTH_ERROR = !GOOGLE_CLIENT_ID
 const GOOGLE_AUTH_ENABLED = GOOGLE_AUTH_ERROR === null;
 // Clé Gemini : uniquement côté serveur, jamais renvoyée ni journalisée.
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY ?? '').trim();
-const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
+const GEMINI_URL = (process.env.GEMINI_URL ?? 'https://generativelanguage.googleapis.com/v1beta/models').trim().replace(/\/+$/, '');
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 // Liste fermée : seuls des modèles disposant d’une offre gratuite. Aucun repli automatique
 // vers un autre modèle : un modèle hors liste est refusé.
@@ -297,6 +297,65 @@ function aiError(message: string, status: number): Response {
   return json({ error: { message, type: 'ai_error' } }, status);
 }
 
+interface GeminiFunctionDeclaration {
+  name: string;
+  description?: string;
+  parameters?: Record<string, unknown>;
+}
+
+/** Ne conserve que les champs de schéma acceptés par Gemini (sans additionalProperties, $schema…). */
+function sanitizeGeminiSchema(raw: unknown, depth = 0): Record<string, unknown> | undefined {
+  if (depth > 6 || !raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const input = raw as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  if (typeof input.type === 'string') out.type = input.type;
+  if (typeof input.description === 'string') out.description = input.description.slice(0, 500);
+  if (Array.isArray(input.enum)) {
+    const values = input.enum.filter((value) => typeof value === 'string' || typeof value === 'number').slice(0, 50);
+    if (values.length > 0) out.enum = values;
+  }
+  if (Array.isArray(input.required)) {
+    const required = input.required.filter((value): value is string => typeof value === 'string').slice(0, 50);
+    if (required.length > 0) out.required = required;
+  }
+  if (input.properties && typeof input.properties === 'object' && !Array.isArray(input.properties)) {
+    const properties: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(input.properties as Record<string, unknown>).slice(0, 50)) {
+      const schema = sanitizeGeminiSchema(value, depth + 1);
+      if (schema) properties[key] = schema;
+    }
+    if (Object.keys(properties).length > 0) out.properties = properties;
+  }
+  if (input.items !== undefined) {
+    const items = sanitizeGeminiSchema(input.items, depth + 1);
+    if (items) out.items = items;
+  }
+  if (typeof input.nullable === 'boolean') out.nullable = input.nullable;
+  return out;
+}
+
+/** Convertit les « tools » au format OpenAI en déclarations de fonctions Gemini. */
+function normalizeGeminiTools(raw: unknown): GeminiFunctionDeclaration[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const tools: GeminiFunctionDeclaration[] = [];
+  for (const item of raw.slice(0, 16)) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as { type?: unknown; function?: unknown };
+    if (record.type !== 'function' || !record.function || typeof record.function !== 'object') continue;
+    const fn = record.function as { name?: unknown; description?: unknown; parameters?: unknown };
+    const name = typeof fn.name === 'string' ? fn.name.trim() : '';
+    if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/.test(name) || seen.has(name)) continue;
+    seen.add(name);
+    const declaration: GeminiFunctionDeclaration = { name };
+    if (typeof fn.description === 'string' && fn.description.trim()) declaration.description = fn.description.trim().slice(0, 1000);
+    const parameters = sanitizeGeminiSchema(fn.parameters);
+    declaration.parameters = parameters && parameters.type ? parameters : { type: 'object', properties: {} };
+    tools.push(declaration);
+  }
+  return tools;
+}
+
 async function handleGeminiChat(request: Request, origin: string | null): Promise<Response> {
   if (!GEMINI_API_KEY) {
     return withOrigin(aiError('Clé Gemini absente sur le backend (GEMINI_API_KEY).', 503), origin);
@@ -344,6 +403,27 @@ async function handleGeminiChat(request: Request, origin: string | null): Promis
   };
   if (prepared.systemText) payload.systemInstruction = { parts: [{ text: prepared.systemText }] };
 
+  // Appels de fonctions : les outils fournis par le client sont relayés à Gemini.
+  // Le backend n'exécute aucune action lui-même.
+  const geminiTools = body.tool_choice === 'none' ? [] : normalizeGeminiTools(body.tools);
+  if (geminiTools.length > 0) {
+    payload.tools = [{ functionDeclarations: geminiTools }];
+    const toolConfig: { functionCallingConfig: { mode: string; allowedFunctionNames?: string[] } } = {
+      functionCallingConfig: { mode: 'AUTO' },
+    };
+    if (body.tool_choice === 'required') {
+      toolConfig.functionCallingConfig.mode = 'ANY';
+    } else if (body.tool_choice && typeof body.tool_choice === 'object' && !Array.isArray(body.tool_choice)) {
+      const choice = body.tool_choice as { function?: { name?: unknown } };
+      const name = typeof choice.function?.name === 'string' ? choice.function.name : '';
+      if (name && geminiTools.some((tool) => tool.name === name)) {
+        toolConfig.functionCallingConfig.mode = 'ANY';
+        toolConfig.functionCallingConfig.allowedFunctionNames = [name];
+      }
+    }
+    payload.toolConfig = toolConfig;
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
   try {
@@ -369,7 +449,12 @@ async function handleGeminiChat(request: Request, origin: string | null): Promis
       return withOrigin(aiError(`Le serveur Gemini a répondu ${response.status}. Réessayez plus tard.`, 502), origin);
     }
     let data: {
-      candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
+      candidates?: {
+        content?: {
+          parts?: { text?: string; functionCall?: { name?: string; args?: Record<string, unknown> } }[];
+        };
+        finishReason?: string;
+      }[];
       promptFeedback?: { blockReason?: string };
     };
     try {
@@ -380,10 +465,41 @@ async function handleGeminiChat(request: Request, origin: string | null): Promis
     if (data.promptFeedback?.blockReason) {
       return withOrigin(aiError('Gemini a bloqué ce message (politique de contenu).', 422), origin);
     }
-    const content = (data.candidates?.[0]?.content?.parts ?? [])
+    const parts = data.candidates?.[0]?.content?.parts ?? [];
+    const content = parts
       .map((part) => (typeof part.text === 'string' ? part.text : ''))
       .join('')
       .trim();
+    const functionCalls = parts
+      .filter((part): part is { functionCall: { name: string; args?: Record<string, unknown> } } => Boolean(part.functionCall) && typeof part.functionCall?.name === 'string')
+      .map((part) => part.functionCall);
+    if (functionCalls.length > 0) {
+      const stamp = Date.now().toString(36);
+      const toolCalls = functionCalls.map((call, index) => ({
+        id: `call_${stamp}_${index}`,
+        type: 'function',
+        function: {
+          name: call.name,
+          arguments: JSON.stringify(call.args ?? {}),
+        },
+      }));
+      return withOrigin(
+        json({
+          id: `chatcmpl-${stamp}`,
+          object: 'chat.completion',
+          created: Math.floor(Date.now() / 1000),
+          model: requestedModel,
+          choices: [
+            {
+              index: 0,
+              message: { role: 'assistant', content: content || null, tool_calls: toolCalls },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+        origin,
+      );
+    }
     if (!content) {
       return withOrigin(aiError('Gemini a renvoyé une réponse vide.', 502), origin);
     }

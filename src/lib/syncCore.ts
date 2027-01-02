@@ -42,6 +42,7 @@ import {
 import { isValidISODate, toNumber, todayISO, uid } from './format';
 import { DEFAULT_NEWS_SOURCES } from './rss';
 import { asArray, isRecord } from './storage';
+import { normalizeAiActions } from './aiActions';
 
 export type SyncCategoryId = 'settings' | 'finance' | 'agenda' | 'tasks' | 'news' | 'automations' | 'cars';
 
@@ -501,6 +502,7 @@ export function normalizeSyncedConversation(raw: unknown): Conversation | null {
       createdAt: typeof message.createdAt === 'string' ? message.createdAt : new Date().toISOString(),
       mode: 'general' as AiMode,
       error: message.error === true,
+      actions: normalizeAiActions(message.actions),
     }));
   return {
     id: raw.id,

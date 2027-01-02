@@ -17,11 +17,18 @@ import {
   buildFinanceContext,
   buildPersonalContext,
   isAiConfigured,
-  requestAiCompletion,
+  requestAiChat,
 } from '../../lib/ai';
+import {
+  TOOL_DEFINITIONS,
+  actionLabel,
+  cancelAiAction,
+  executeAiAction,
+  validateToolCall,
+} from '../../lib/aiActions';
 import { formatTime, uid } from '../../lib/format';
 import { STORAGE_KEYS, readJSON } from '../../lib/storage';
-import type { ChatMessage } from '../../types';
+import type { AiAction, ChatMessage } from '../../types';
 import { LogoMark } from '../Logo';
 import { MarkdownContent, copyToClipboard } from './Markdown';
 
@@ -71,6 +78,80 @@ function ContextSwitch({
   );
 }
 
+function ActionCard({
+  action,
+  onConfirm,
+  onCancel,
+}: {
+  action: AiAction;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const tone =
+    action.status === 'done'
+      ? 'border-positive/35 bg-positive/[0.06]'
+      : action.status === 'error'
+        ? 'border-negative/35 bg-negative/[0.06]'
+        : action.status === 'cancelled'
+          ? 'border-border/70 bg-white/[0.02] opacity-75'
+          : 'border-amber-400/35 bg-amber-400/[0.05]';
+  const statusLabel =
+    action.status === 'done'
+      ? 'Confirmée'
+      : action.status === 'error'
+        ? 'Erreur'
+        : action.status === 'cancelled'
+          ? 'Annulée'
+          : 'En attente de confirmation';
+  const statusTone =
+    action.status === 'done'
+      ? 'text-positive'
+      : action.status === 'error'
+        ? 'text-negative'
+        : action.status === 'cancelled'
+          ? 'text-muted'
+          : 'text-amber-300';
+  return (
+    <div className={clsx('rounded-xl border p-3 text-left', tone)} data-action-status={action.status}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[13px] font-semibold text-ink">{actionLabel(action.kind)}</p>
+        <span className={clsx('text-[10px] font-semibold uppercase tracking-wider', statusTone)}>{statusLabel}</span>
+      </div>
+      {action.details.length > 0 && (
+        <ul className="mt-2 space-y-1 text-[12px] leading-relaxed text-ink/85">
+          {action.details.map((line, index) => (
+            <li key={index} className="break-words">
+              • {line}
+            </li>
+          ))}
+        </ul>
+      )}
+      {action.error && (
+        <p className="mt-2 break-words text-[11px] leading-relaxed text-negative" role="alert">
+          {action.error}
+        </p>
+      )}
+      {action.result && (
+        <p className={clsx('mt-2 break-words text-[11px] leading-relaxed', action.status === 'done' ? 'text-positive' : 'text-muted')} role="status">
+          {action.result}
+        </p>
+      )}
+      {action.status === 'pending' && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" className="btn-primary !py-1.5 !text-xs" onClick={onConfirm}>
+            <Check size={14} aria-hidden="true" />
+            Confirmer
+          </button>
+          <button type="button" className="btn-secondary !py-1.5 !text-xs" onClick={onCancel}>
+            <X size={14} aria-hidden="true" />
+            Annuler
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Contenu conversationnel partagé par la page Assistant et le panneau latéral. */
 export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
   const {
@@ -79,10 +160,13 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
     finance,
     events,
     tasks,
+    setEvents,
+    setTasks,
     conversations,
     activeConversationId,
     createConversation,
     addMessage,
+    updateMessage,
     toast,
   } = useApp();
 
@@ -137,6 +221,53 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
     abortRef.current?.abort();
   };
 
+  const findAction = (conversationId: string, messageId: string, actionId: string): AiAction | null => {
+    const conversation = conversations.find((item) => item.id === conversationId);
+    const message = conversation?.messages.find((item) => item.id === messageId);
+    return message?.actions?.find((action) => action.id === actionId) ?? null;
+  };
+
+  const replaceAction = (conversationId: string, messageId: string, actionId: string, next: AiAction) => {
+    const conversation = conversations.find((item) => item.id === conversationId);
+    const message = conversation?.messages.find((item) => item.id === messageId);
+    if (!message?.actions) return;
+    updateMessage(conversationId, messageId, {
+      actions: message.actions.map((action) => (action.id === actionId ? next : action)),
+    });
+  };
+
+  const handleConfirmAction = (conversationId: string, messageId: string, actionId: string) => {
+    const action = findAction(conversationId, messageId, actionId);
+    if (!action) return;
+    const now = new Date();
+    const result = executeAiAction(action, { tasks, events, now });
+    if (result.ok) {
+      if (result.tasks) setTasks(result.tasks);
+      if (result.events) setEvents(result.events);
+      replaceAction(conversationId, messageId, actionId, {
+        ...action,
+        status: 'done',
+        result: result.message,
+        error: undefined,
+        updatedAt: now.toISOString(),
+      });
+      toast(result.message, 'success');
+    } else {
+      replaceAction(conversationId, messageId, actionId, {
+        ...action,
+        status: 'error',
+        error: result.message,
+        updatedAt: now.toISOString(),
+      });
+    }
+  };
+
+  const handleCancelAction = (conversationId: string, messageId: string, actionId: string) => {
+    const action = findAction(conversationId, messageId, actionId);
+    if (!action) return;
+    replaceAction(conversationId, messageId, actionId, cancelAiAction(action, new Date()));
+  };
+
   const handleSend = useCallback(
     async (rawText?: string) => {
       const text = (rawText ?? input).trim();
@@ -184,16 +315,27 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
       setSending(true);
 
       try {
-        const content = await requestAiCompletion(settings.ai, requestMessages, settings.assistantName, {
+        const result = await requestAiChat(settings.ai, requestMessages, settings.assistantName, {
           extraContext,
           signal: controller.signal,
+          tools: sharePersonal ? TOOL_DEFINITIONS : undefined,
         });
+        let actions: AiAction[] | undefined;
+        if (result.toolCalls.length > 0) {
+          const now = new Date();
+          const context = { tasks, events, now };
+          actions = result.toolCalls.map(
+            (call) => validateToolCall({ id: call.id, name: call.name, arguments: call.arguments }, context).action,
+          );
+        }
+        const fallbackContent = actions && actions.length > 0 ? 'Voici l’action proposée. Confirmez-la pour l’appliquer, ou annulez-la.' : '';
         addMessage(conversationId, {
           id: uid('msg'),
           role: 'assistant',
-          content,
+          content: result.content || fallbackContent,
           createdAt: new Date().toISOString(),
           mode: 'general',
+          actions,
         });
         updateAi({ status: 'connected', error: null, lastCheckedAt: new Date().toISOString() });
       } catch (error) {
@@ -236,6 +378,8 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
       finance,
       events,
       tasks,
+      setEvents,
+      setTasks,
       updateAi,
     ],
   );
@@ -342,7 +486,19 @@ export function ChatView({ variant }: { variant: 'page' | 'panel' }) {
                           Échec de la génération
                         </p>
                       )}
-                      <MarkdownContent content={message.content} />
+                      {message.content && <MarkdownContent content={message.content} />}
+                      {message.actions && message.actions.length > 0 && (
+                        <div className={clsx('space-y-2', message.content && 'mt-3')}>
+                          {message.actions.map((action) => (
+                            <ActionCard
+                              key={action.id}
+                              action={action}
+                              onConfirm={() => handleConfirmAction(activeConversationId ?? '', message.id, action.id)}
+                              onCancel={() => handleCancelAction(activeConversationId ?? '', message.id, action.id)}
+                            />
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <div className="mt-1.5 flex items-center gap-1.5 pl-1">
                       <span className="text-[10px] font-medium uppercase tracking-wider text-muted/70">
