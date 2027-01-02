@@ -17,6 +17,7 @@ import {
   LogOut,
   Palette,
   Presentation,
+  RefreshCw,
   Rss,
   Settings as SettingsIcon,
   ShieldCheck,
@@ -208,6 +209,10 @@ export default function Settings() {
     resetAll,
     sessionActive,
     sessionExpired,
+    sync,
+    syncNow,
+    resolveInitialSync,
+    restoreSyncRecovery,
     toast,
   } = useApp();
   const [searchParams] = useSearchParams();
@@ -1092,6 +1097,104 @@ export default function Settings() {
               {/* Finary */}
               <div id="settings-finary" className="scroll-mt-24 rounded-2xl border border-border/70 bg-white/[0.015] p-4 sm:p-5">
                 <FinarySettings />
+              </div>
+
+              {/* Synchronisation entre appareils */}
+              <div id="settings-sync" className="scroll-mt-24 rounded-2xl border border-border/70 bg-white/[0.015] p-4 sm:p-5">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-accent/25 bg-accent/10 text-accent-bright">
+                      <RefreshCw size={19} strokeWidth={1.8} aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-semibold tracking-tight text-ink">Synchronisation entre appareils</h3>
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <Badge
+                          tone={
+                            sync.status === 'synced'
+                              ? 'positive'
+                              : sync.status === 'syncing'
+                                ? 'info'
+                                : sync.status === 'error'
+                                  ? 'negative'
+                                  : sync.status === 'conflict' || sync.status === 'offline'
+                                    ? 'warning'
+                                    : 'neutral'
+                          }
+                        >
+                          {sync.status === 'synced'
+                            ? 'À jour'
+                            : sync.status === 'syncing'
+                              ? 'Synchronisation…'
+                              : sync.status === 'offline'
+                                ? 'Hors ligne'
+                                : sync.status === 'error'
+                                  ? 'Erreur'
+                                  : sync.status === 'conflict'
+                                    ? 'Choix nécessaire'
+                                    : sync.status === 'unauthenticated'
+                                      ? 'Connexion requise'
+                                      : 'Jamais synchronisé'}
+                        </Badge>
+                        <span className="text-[11px] text-muted">
+                          Dernière synchro : {sync.lastSyncAt ? formatDateTime(sync.lastSyncAt) : 'jamais'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-secondary shrink-0 !py-2 !text-xs"
+                    onClick={() => void syncNow()}
+                    disabled={sync.status === 'syncing'}
+                  >
+                    <RefreshCw size={14} className={sync.status === 'syncing' ? 'animate-spin' : undefined} aria-hidden="true" />
+                    Synchroniser maintenant
+                  </button>
+                </div>
+                <p className="mt-3 text-[11px] leading-relaxed text-muted">
+                  Paramètres (sans PIN), finances saisies à la main, agenda, tâches, actualités, automatisations, voitures et conversations sont synchronisés via le backend, compressés puis chiffrés (AES-256-GCM). Les jetons, le PIN, les données de démonstration, les documents et les données Finary ne sont jamais synchronisés. La synchro se fait à la connexion, à l’ouverture, au retour sur l’onglet et après chaque modification.
+                </p>
+
+                {sync.status === 'conflict' && (
+                  <div className="mt-4 rounded-xl border border-amber-400/30 bg-amber-400/[0.05] p-4">
+                    <p className="text-xs font-medium text-ink">Données différentes sur cet appareil et sur le serveur</p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                      Première synchronisation : choisissez quelles données garder. Rien n’est écrasé sans votre choix.
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button type="button" className="btn-primary !py-2 !text-xs" onClick={() => void resolveInitialSync('local')}>
+                        Garder mes données locales
+                      </button>
+                      <button type="button" className="btn-secondary !py-2 !text-xs" onClick={() => void resolveInitialSync('server')}>
+                        Garder les données du serveur
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {(sync.error || sync.message) && (
+                  <p
+                    className={clsx(
+                      'mt-3 break-words rounded-xl border px-3.5 py-3 text-xs leading-relaxed',
+                      sync.error ? 'border-negative/25 bg-negative/[0.06] text-red-100' : 'border-border/70 bg-white/[0.025] text-muted',
+                    )}
+                    role={sync.error ? 'alert' : 'status'}
+                  >
+                    {sync.error ?? sync.message}
+                  </p>
+                )}
+
+                {sync.hasRecovery && (
+                  <div className="mt-3 flex flex-col gap-2 rounded-xl border border-border/70 bg-white/[0.025] p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                    <p className="text-[11px] leading-relaxed text-muted">
+                      Une version locale écartée lors d’un conflit est conservée dans ce navigateur.
+                    </p>
+                    <button type="button" className="btn-secondary shrink-0 !py-2 !text-xs" onClick={restoreSyncRecovery}>
+                      Restaurer la version locale
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* n8n */}

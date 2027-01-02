@@ -7,7 +7,7 @@
 // ---------------------------------------------------------------------------
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { createHmac, generateKeyPairSync, sign as cryptoSign, type KeyObject } from 'node:crypto';
+import { createHmac, generateKeyPairSync, randomBytes, sign as cryptoSign, type KeyObject } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +20,19 @@ import {
   type AiInputMessage,
 } from './ai-limits.ts';
 import { DEFAULT_AI_MODEL, resolveAutoAiConfig, shouldReplaceFinance } from '../src/lib/autoSetup.ts';
-import { DEFAULT_AI_BASE_URL, type FinanceData } from '../src/types.ts';
+import { compressAndEncryptPayload, decryptCompressedPayload } from './sync-store.ts';
+import {
+  DEFAULT_SYNC_CAR_CRITERIA,
+  TOMBSTONE_PAYLOAD,
+  decideInitialSync,
+  detectDeletedConversationIds,
+  hashPayload,
+  isBlankLocalSnapshot,
+  type SyncMeta,
+  type SyncSnapshot,
+} from '../src/lib/syncCore.ts';
+import { DEFAULT_AI_BASE_URL, DEFAULT_SETTINGS, type FinanceData } from '../src/types.ts';
+import { DEFAULT_NEWS_SOURCES } from '../src/lib/rss.ts';
 
 const TOKEN = 'jeton-de-test-0123456789abcdef';
 const FAKE_GEMINI_KEY = 'cle-gemini-factice-pour-test';
@@ -438,6 +450,282 @@ describe('Persistance Finary chiffrée et Firestore', () => {
       cloud.stop();
       mock.stop();
     }
+  });
+});
+
+describe('Synchronisation entre appareils chiffrée et versionnée', () => {
+  const SYNC_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  const OTHER_KEY = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+
+  interface StoredSyncDoc {
+    fields: {
+      payload: { stringValue: string };
+      version: { integerValue: string };
+      deleted: { booleanValue: boolean };
+      updatedAt: { stringValue: string };
+    };
+    updateTime: string;
+  }
+
+  interface SyncMocks {
+    docs: Map<string, StoredSyncDoc>;
+    writes: number;
+    failReads: boolean;
+    clock: number;
+    host: string;
+    stop: () => void;
+  }
+
+  function startSyncMocks(): SyncMocks {
+    const docs = new Map<string, StoredSyncDoc>();
+    const state = { docs, writes: 0, failReads: false, clock: 0 };
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(request) {
+        const url = new URL(request.url);
+        if (!url.pathname.includes('/computeMetadata/') && !url.pathname.includes('/databases/(default)/documents')) {
+          return new Response('inconnu', { status: 404 });
+        }
+        if (url.pathname === '/computeMetadata/v1/instance/service-accounts/default/token') {
+          return Response.json({ access_token: 'jeton-metadonnees-test', expires_in: 3600 });
+        }
+        if (url.pathname === '/computeMetadata/v1/project/project-id') {
+          return new Response('projet-test');
+        }
+        const prefix = '/v1/projects/projet-test/databases/(default)/documents';
+        if (!url.pathname.startsWith(prefix)) return new Response('inconnu', { status: 404 });
+        const rest = url.pathname.slice(prefix.length);
+        if (rest === ':commit' && request.method === 'POST') {
+          const body = (await request.json()) as {
+            writes?: Array<{
+              update?: { name?: string; fields?: StoredSyncDoc['fields'] };
+              currentDocument?: { exists?: boolean; updateTime?: string };
+            }>;
+          };
+          const write = body.writes?.[0];
+          const name = write?.update?.name ?? '';
+          const marker = '/documents/';
+          const key = name.includes(marker) ? name.slice(name.indexOf(marker) + marker.length) : '';
+          if (!key || !write?.update?.fields) return Response.json({ error: { status: 'INVALID_ARGUMENT' } }, { status: 400 });
+          const existing = state.docs.get(key);
+          const cond = write.currentDocument ?? {};
+          let preconditionFailed = false;
+          if (cond.exists === false && existing) preconditionFailed = true;
+          if (cond.updateTime !== undefined && (!existing || existing.updateTime !== cond.updateTime)) preconditionFailed = true;
+          if (preconditionFailed) {
+            return Response.json({ error: { status: 'FAILED_PRECONDITION', message: 'précondition non respectée' } }, { status: 409 });
+          }
+          const updateTime = `2027-01-02T00:00:${String(state.clock++).padStart(2, '0')}Z`;
+          state.docs.set(key, { fields: write.update.fields, updateTime });
+          state.writes += 1;
+          return Response.json({ writeResults: [{ updateTime }] });
+        }
+        const parts = rest.split('/').filter(Boolean);
+        const collection = parts[0];
+        if (collection !== 'agentIaSync' && collection !== 'agentIaSyncConversations') return new Response('inconnu', { status: 404 });
+        if (parts.length === 1 && request.method === 'GET') {
+          if (state.failReads) return new Response('erreur', { status: 500 });
+          const documents = [...state.docs.entries()]
+            .filter(([key]) => key.startsWith(`${collection}/`))
+            .map(([key, doc]) => ({
+              name: `projects/projet-test/databases/(default)/documents/${key}`,
+              fields: { version: doc.fields.version, deleted: doc.fields.deleted, updatedAt: doc.fields.updatedAt },
+              updateTime: doc.updateTime,
+            }));
+          return Response.json({ documents });
+        }
+        if (parts.length === 2 && request.method === 'GET') {
+          if (state.failReads) return new Response('erreur', { status: 500 });
+          const key = `${parts[0]}/${parts[1]}`;
+          const doc = state.docs.get(key);
+          if (!doc) return new Response('absent', { status: 404 });
+          return Response.json({
+            name: `projects/projet-test/databases/(default)/documents/${key}`,
+            fields: doc.fields,
+            updateTime: doc.updateTime,
+          });
+        }
+        return new Response('inconnu', { status: 404 });
+      },
+    });
+    return Object.assign(state, { host: `127.0.0.1:${server.port}`, stop: () => server.stop(true) });
+  }
+
+  let mock: SyncMocks;
+  let syncServer: RunningServer;
+
+  beforeAll(async () => {
+    mock = startSyncMocks();
+    syncServer = await startServer(18815, {
+      AGENT_IA_TOKEN: TOKEN,
+      TOKEN_ENC_KEY: SYNC_KEY,
+      GCE_METADATA_HOST: mock.host,
+      FIRESTORE_EMULATOR_HOST: mock.host,
+    });
+  });
+
+  afterAll(() => {
+    syncServer?.stop();
+    mock?.stop();
+  });
+
+  function blankSnapshot(): SyncSnapshot {
+    return {
+      settings: { ...DEFAULT_SETTINGS, dashboard: { widgets: DEFAULT_SETTINGS.dashboard.widgets.map((w) => ({ ...w })) } },
+      finance: { holdings: [], liabilities: [], transactions: [], snapshots: [], goals: [], demoMode: false },
+      events: [],
+      tasks: [],
+      news: { sources: DEFAULT_NEWS_SOURCES.map((source) => ({ ...source })), items: [], favorites: [], lastFetchedAt: null, errors: {} },
+      automations: [],
+      conversations: [],
+      cars: { ...DEFAULT_SYNC_CAR_CRITERIA },
+    };
+  }
+
+  async function putSyncDoc(id: string, expectedVersion: number, payload: unknown, deleted = false): Promise<Response> {
+    return fetch(`${syncServer.url}/api/sync/doc/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { ...bearer(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedVersion, payload, deleted }),
+    });
+  }
+
+  test('compression puis chiffrement AES-256-GCM : contenu illisible, mauvaise clé refusée', () => {
+    const value = { messages: [{ text: 'donnée répétée '.repeat(2000) }] };
+    const encrypted = compressAndEncryptPayload(value, SYNC_KEY);
+    expect(encrypted).not.toContain('donnée répétée');
+    expect(encrypted.length).toBeLessThan(JSON.stringify(value).length / 2);
+    expect(decryptCompressedPayload(encrypted, SYNC_KEY)).toEqual(value);
+    expect(() => decryptCompressedPayload(encrypted, OTHER_KEY)).toThrow();
+    const raw = Buffer.from(encrypted, 'base64');
+    raw[raw.length - 1] ^= 0xff;
+    expect(() => decryptCompressedPayload(raw.toString('base64'), SYNC_KEY)).toThrow();
+  });
+
+  test('les routes de synchronisation exigent l’authentification existante', async () => {
+    expect((await fetch(`${syncServer.url}/api/sync/index`)).status).toBe(401);
+    expect((await fetch(`${syncServer.url}/api/sync/doc/settings`)).status).toBe(401);
+    const unauthPut = await fetch(`${syncServer.url}/api/sync/doc/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedVersion: 0, payload: {} }),
+    });
+    expect(unauthPut.status).toBe(401);
+    const ok = await fetch(`${syncServer.url}/api/sync/index`, { headers: bearer() });
+    expect(ok.status).toBe(200);
+  });
+
+  test('création puis conflit : une écriture périmée est refusée (409) et rien n’est écrasé', async () => {
+    const first = await putSyncDoc('settings', 0, { assistantName: 'Jarvis', version: 1 });
+    expect(first.status).toBe(200);
+    const created = (await first.json()) as { version?: number };
+    expect(created.version).toBe(1);
+
+    const stale = await putSyncDoc('settings', 0, { assistantName: 'Écrasement silencieux', version: 1 });
+    expect(stale.status).toBe(409);
+    const conflict = (await stale.json()) as { code?: string; currentVersion?: number };
+    expect(conflict.code).toBe('version_conflict');
+    expect(conflict.currentVersion).toBe(1);
+
+    const current = await fetch(`${syncServer.url}/api/sync/doc/settings`, { headers: bearer() });
+    expect(current.status).toBe(200);
+    const doc = (await current.json()) as { version?: number; payload?: { assistantName?: string } };
+    expect(doc.version).toBe(1);
+    expect(doc.payload?.assistantName).toBe('Jarvis');
+
+    // Réessayer avec la bonne version réussit.
+    const retry = await putSyncDoc('settings', 1, { assistantName: 'Jarvis 2', version: 1 });
+    expect(retry.status).toBe(200);
+    expect(((await retry.json()) as { version?: number }).version).toBe(2);
+  });
+
+  test('suppression propagée : jeton de conversation (tombe) versionné', async () => {
+    const create = await putSyncDoc('conv_demo', 0, { id: 'demo', title: 'À supprimer', messages: [] });
+    expect(create.status).toBe(200);
+    const removed = await putSyncDoc('conv_demo', 1, TOMBSTONE_PAYLOAD, true);
+    expect(removed.status).toBe(200);
+    const payload = (await removed.json()) as { version?: number; deleted?: boolean };
+    expect(payload.version).toBe(2);
+    expect(payload.deleted).toBe(true);
+
+    const index = await fetch(`${syncServer.url}/api/sync/index`, { headers: bearer() });
+    const list = (await index.json()) as { documents?: Array<{ id: string; version: number; deleted: boolean }> };
+    const tomb = (list.documents ?? []).find((item) => item.id === 'conv_demo');
+    expect(tomb).toBeDefined();
+    expect(tomb?.deleted).toBe(true);
+    expect(tomb?.version).toBe(2);
+
+    // Une suppression basée sur une version périmée est refusée.
+    const staleDelete = await putSyncDoc('conv_demo', 1, TOMBSTONE_PAYLOAD, true);
+    expect(staleDelete.status).toBe(409);
+  });
+
+  test('échec de lecture Firestore : aucune écriture, le document existant reste intact', async () => {
+    const before = await putSyncDoc('tasks', 0, [{ id: 't1', title: 'Tâche existante', done: false }]);
+    expect(before.status).toBe(200);
+    const storedBefore = mock.docs.get('agentIaSync/tasks')?.fields.payload.stringValue;
+    expect(typeof storedBefore).toBe('string');
+    const writesBefore = mock.writes;
+    mock.failReads = true;
+    try {
+      const failed = await putSyncDoc('tasks', 1, [{ id: 't2', title: 'Ne doit pas être écrit', done: false }]);
+      expect(failed.status).toBe(503);
+      const body = (await failed.json()) as { error?: string };
+      expect(body.error ?? '').not.toContain(SYNC_KEY);
+      expect(mock.writes).toBe(writesBefore);
+    } finally {
+      mock.failReads = false;
+    }
+    expect(mock.docs.get('agentIaSync/tasks')?.fields.payload.stringValue).toBe(storedBefore);
+    const after = await fetch(`${syncServer.url}/api/sync/doc/tasks`, { headers: bearer() });
+    expect(after.status).toBe(200);
+    const doc = (await after.json()) as { version?: number; payload?: Array<{ id: string }> };
+    expect(doc.version).toBe(1);
+    expect(doc.payload?.[0]?.id).toBe('t1');
+  });
+
+  test('le document agentIa/finary n’est jamais touché par la synchronisation', async () => {
+    for (const key of mock.docs.keys()) {
+      expect(key.startsWith('agentIa/finary')).toBe(false);
+    }
+  });
+
+  test('appareil vierge : première synchro télécharge ; serveur vide : envoie ; sinon demande', () => {
+    expect(isBlankLocalSnapshot(blankSnapshot())).toBe(true);
+    expect(decideInitialSync({ localBlank: true, serverEmpty: false })).toBe('download');
+    expect(decideInitialSync({ localBlank: false, serverEmpty: true })).toBe('upload');
+    expect(decideInitialSync({ localBlank: false, serverEmpty: false })).toBe('conflict');
+    expect(decideInitialSync({ localBlank: true, serverEmpty: true })).toBe('none');
+
+    const withConversation = blankSnapshot();
+    withConversation.conversations = [
+      { id: 'c1', title: 'Bonjour', mode: 'general', messages: [], createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z' },
+    ];
+    expect(isBlankLocalSnapshot(withConversation)).toBe(false);
+  });
+
+  test('suppression locale d’une conversation : détectée une seule fois (pas après propagation)', () => {
+    const meta: SyncMeta = {
+      initialized: true,
+      versions: { conv_a: 3, conv_b: 2, settings: 4 },
+      hashes: { conv_a: hashPayload({ id: 'a', title: 'A' }), conv_b: hashPayload(TOMBSTONE_PAYLOAD), settings: 'x' },
+      lastSyncAt: null,
+    };
+    const remaining = [
+      { id: 'a', title: 'A', mode: 'general' as const, messages: [], createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z' },
+    ];
+    // conv_a est toujours locale ; conv_b est absente mais déjà marquée supprimée.
+    expect(detectDeletedConversationIds(meta, remaining)).toEqual([]);
+    // Si conv_a disparaît localement, sa suppression est à propager.
+    expect(detectDeletedConversationIds(meta, [])).toEqual(['a']);
+  });
+
+  test('un document au-delà de la limite sous 1 Mo est refusé (413)', async () => {
+    const huge = { data: randomBytes(700_000).toString('base64') };
+    const response = await putSyncDoc('news', 0, huge);
+    expect(response.status).toBe(413);
+    expect(mock.docs.has('agentIaSync/news')).toBe(false);
   });
 });
 

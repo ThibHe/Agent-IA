@@ -127,7 +127,19 @@ export default function Cars() {
   // Les critères sont enregistrés automatiquement à chaque modification.
   useEffect(() => {
     writeJSON(STORAGE_KEYS.cars, criteria);
+    try {
+      window.dispatchEvent(new CustomEvent('jarvis-local-change'));
+    } catch {
+      // Environnement sans window : ignoré.
+    }
   }, [criteria]);
+
+  // Critères mis à jour par la synchronisation entre appareils.
+  useEffect(() => {
+    const onSync = () => setCriteria(loadCriteria());
+    window.addEventListener('jarvis-cars-sync', onSync);
+    return () => window.removeEventListener('jarvis-cars-sync', onSync);
+  }, []);
 
   const updateCriteria = (patch: Partial<CarCriteria>) => {
     setCriteria((previous) => ({ ...previous, ...patch }));

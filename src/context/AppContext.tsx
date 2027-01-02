@@ -48,8 +48,18 @@ import {
   type WidgetConfig,
 } from '../types';
 import { createDemoFinance } from '../lib/demo';
-import { fetchFinaryStatus, syncFinary } from '../lib/finary';
+import { fetchFinaryStatus, normalizeBackendUrl, syncFinary } from '../lib/finary';
 import { testAiConnection } from '../lib/ai';
+import {
+  hasRecoveryEntries,
+  loadRecovery,
+  loadSyncMeta,
+  removeRecoveryEntry,
+  restoreRecoveryToApplied,
+  runSync,
+  type SyncMode,
+} from '../lib/sync';
+import { normalizeSyncedCars, type SyncApplied, type SyncSnapshot } from '../lib/syncCore';
 import { consumeExpiredSessionFlag, getBackendToken, hasSession, onSessionChange } from '../lib/backendAuth';
 import {
   IDLE_FINARY_AUTO_SYNC,
@@ -470,6 +480,14 @@ function usePersistentState<T>(key: string, initializer: () => T): [T, Dispatch<
 // Contexte
 // ---------------------------------------------------------------------------
 
+export interface SyncState {
+  status: 'idle' | 'syncing' | 'synced' | 'offline' | 'error' | 'conflict' | 'unauthenticated';
+  lastSyncAt: string | null;
+  error: string | null;
+  message: string | null;
+  hasRecovery: boolean;
+}
+
 interface AppContextValue {
   settings: Settings;
   updateSettings: (patch: Partial<Settings>) => void;
@@ -524,6 +542,12 @@ interface AppContextValue {
   sessionExpired: boolean;
   /** État de la synchronisation Finary automatique (sans clic). */
   finaryAutoSync: FinaryAutoSyncState;
+
+  /** Synchronisation entre appareils (paramètres, données, conversations). */
+  sync: SyncState;
+  syncNow: () => Promise<void>;
+  resolveInitialSync: (choice: 'local' | 'server') => Promise<void>;
+  restoreSyncRecovery: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -562,6 +586,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
+
+  const agendaRef = useRef(agenda);
+  const newsRef = useRef(news);
+  const automationsRef = useRef(automations);
+  const chatRef = useRef(chat);
+
+  useEffect(() => {
+    agendaRef.current = agenda;
+  }, [agenda]);
+
+  useEffect(() => {
+    newsRef.current = news;
+  }, [news]);
+
+  useEffect(() => {
+    automationsRef.current = automations;
+  }, [automations]);
+
+  useEffect(() => {
+    chatRef.current = chat;
+  }, [chat]);
 
   // Apparence : variables CSS, réduction des animations, titre de l'onglet.
   useEffect(() => {
@@ -874,6 +919,201 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [setFinanceBase, setSettings, updateAi],
   );
 
+  // -------------------------------------------------------------------------
+  // Synchronisation entre appareils (cache localStorage + backend Firestore)
+  // -------------------------------------------------------------------------
+
+  const [sync, setSync] = useState<SyncState>(() => ({
+    status: 'idle',
+    lastSyncAt: loadSyncMeta().lastSyncAt,
+    error: null,
+    message: null,
+    hasRecovery: hasRecoveryEntries(),
+  }));
+  const syncInFlightRef = useRef(false);
+  const syncQueuedRef = useRef(false);
+  const syncTimerRef = useRef<number | null>(null);
+  const syncNowRef = useRef<() => Promise<void>>(async () => {});
+
+  const readSyncSnapshot = useCallback((): SyncSnapshot => {
+    return {
+      settings: settingsRef.current,
+      finance: financeRef.current,
+      events: agendaRef.current.events,
+      tasks: agendaRef.current.tasks,
+      news: newsRef.current,
+      automations: automationsRef.current,
+      conversations: chatRef.current.conversations,
+      cars: normalizeSyncedCars(readJSON<unknown>(STORAGE_KEYS.cars)),
+    };
+  }, []);
+
+  const applySyncApplied = useCallback((applied: SyncApplied): void => {
+    if (applied.settings) setSettings(applied.settings);
+    if (applied.finance) setFinanceBase(applied.finance);
+    if (applied.events !== undefined) {
+      const events = applied.events;
+      setAgenda((previous) => ({ ...previous, events }));
+    }
+    if (applied.tasks !== undefined) {
+      const tasks = applied.tasks;
+      setAgenda((previous) => ({ ...previous, tasks }));
+    }
+    if (applied.news) setNewsBase(applied.news);
+    if (applied.automations) setAutomationsBase(applied.automations);
+    if (applied.cars) {
+      writeJSON(STORAGE_KEYS.cars, applied.cars);
+      try {
+        window.dispatchEvent(new CustomEvent('jarvis-cars-sync'));
+      } catch {
+        // Environnement sans window : ignoré.
+      }
+    }
+    if ((applied.removedConversationIds?.length ?? 0) > 0 || (applied.conversations?.length ?? 0) > 0) {
+      setChat((previous) => {
+        let conversations = previous.conversations;
+        if (applied.removedConversationIds?.length) {
+          const removed = new Set(applied.removedConversationIds);
+          conversations = conversations.filter((conversation) => !removed.has(conversation.id));
+        }
+        if (applied.conversations?.length) {
+          const next = [...conversations];
+          for (const incoming of applied.conversations) {
+            const index = next.findIndex((conversation) => conversation.id === incoming.id);
+            if (index >= 0) next[index] = incoming;
+            else next.unshift(incoming);
+          }
+          conversations = next;
+        }
+        const activeConversationId =
+          previous.activeConversationId && conversations.some((conversation) => conversation.id === previous.activeConversationId)
+            ? previous.activeConversationId
+            : conversations[0]?.id ?? null;
+        return { conversations, activeConversationId };
+      });
+    }
+  }, [setAutomationsBase, setChat, setFinanceBase, setNewsBase, setSettings]);
+
+  const performSync = useCallback(
+    async (mode: SyncMode = 'auto'): Promise<void> => {
+      if (presentationRef.current) return;
+      if (!hasSession() && !getBackendToken()) {
+        setSync((previous) => (previous.status === 'unauthenticated' ? previous : { ...previous, status: 'unauthenticated', error: null }));
+        return;
+      }
+      const baseUrl = normalizeBackendUrl(settingsRef.current.finary.backendUrl);
+      if (!baseUrl) {
+        setSync((previous) => ({ ...previous, status: 'error', error: 'URL du backend non configurée dans Paramètres → Avancé.' }));
+        return;
+      }
+      if (syncInFlightRef.current) {
+        syncQueuedRef.current = true;
+        return;
+      }
+      syncInFlightRef.current = true;
+      setSync((previous) => ({ ...previous, status: 'syncing', error: null, message: null }));
+      try {
+        const result = await runSync({ baseUrl, snapshot: readSyncSnapshot(), mode });
+        applySyncApplied(result.applied);
+        setSync({
+          status: result.status,
+          lastSyncAt: result.meta.lastSyncAt,
+          error: result.error ?? null,
+          message: result.message ?? null,
+          hasRecovery: hasRecoveryEntries(),
+        });
+      } catch (error) {
+        setSync((previous) => ({
+          ...previous,
+          status: 'error',
+          error: error instanceof Error ? error.message : 'La synchronisation a échoué.',
+        }));
+      } finally {
+        syncInFlightRef.current = false;
+        if (syncQueuedRef.current) {
+          syncQueuedRef.current = false;
+          if (syncTimerRef.current === null) {
+            syncTimerRef.current = window.setTimeout(() => {
+              syncTimerRef.current = null;
+              void syncNowRef.current();
+            }, 800);
+          }
+        }
+      }
+    },
+    [applySyncApplied, readSyncSnapshot],
+  );
+
+  const syncNow = useCallback(async (): Promise<void> => {
+    await performSync('auto');
+  }, [performSync]);
+  syncNowRef.current = syncNow;
+
+  const scheduleSync = useCallback((delay = 1500): void => {
+    if (presentationRef.current) return;
+    if (!hasSession() && !getBackendToken()) return;
+    if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = window.setTimeout(() => {
+      syncTimerRef.current = null;
+      void syncNowRef.current();
+    }, delay);
+  }, []);
+
+  const resolveInitialSync = useCallback(
+    async (choice: 'local' | 'server'): Promise<void> => {
+      await performSync(choice === 'local' ? 'resolve-local' : 'resolve-server');
+    },
+    [performSync],
+  );
+
+  const restoreSyncRecovery = useCallback((): void => {
+    if (blocked()) return;
+    const recovery = loadRecovery();
+    if (Object.keys(recovery).length === 0) return;
+    const { applied, docIds } = restoreRecoveryToApplied(recovery, readSyncSnapshot());
+    applySyncApplied(applied);
+    for (const docId of docIds) removeRecoveryEntry(docId);
+    setSync((previous) => ({
+      ...previous,
+      error: null,
+      message: 'Version locale restaurée. Elle sera envoyée à la prochaine synchronisation.',
+      hasRecovery: hasRecoveryEntries(),
+    }));
+    scheduleSync(600);
+  }, [applySyncApplied, blocked, readSyncSnapshot, scheduleSync]);
+
+  // À l’ouverture et au retour sur l’onglet, et après chaque modification (court délai).
+  useEffect(() => {
+    const onOnline = () => {
+      void syncNowRef.current();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void syncNowRef.current();
+    };
+    const onLocalChange = () => scheduleSync(1200);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('jarvis-local-change', onLocalChange);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('jarvis-local-change', onLocalChange);
+      document.removeEventListener('visibilitychange', onVisible);
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+    };
+  }, [scheduleSync]);
+
+  useEffect(() => {
+    scheduleSync(400);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    scheduleSync(1500);
+  }, [settings, finance, agenda, news, automations, chat, scheduleSync]);
+
   // Changements de session : connexion Google réussie, déconnexion, expiration ou 401.
   useEffect(() => {
     return onSessionChange((detail) => {
@@ -881,6 +1121,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (detail.active) {
         setSessionExpired(false);
         void autoConnect(true);
+        void syncNowRef.current();
       } else if (detail.reason === 'unauthorized' || detail.reason === 'expired') {
         setSessionExpired(true);
         toast('Session expirée ou refusée par le backend. Reconnectez-vous avec Google dans Paramètres → Compte Google.', 'error');
@@ -1298,6 +1539,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sessionActive,
       sessionExpired,
       finaryAutoSync,
+      sync,
+      syncNow,
+      resolveInitialSync,
+      restoreSyncRecovery,
     }),
     [
       settings,
@@ -1339,6 +1584,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sessionActive,
       sessionExpired,
       finaryAutoSync,
+      sync,
+      syncNow,
+      resolveInitialSync,
+      restoreSyncRecovery,
     ],
   );
 

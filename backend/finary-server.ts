@@ -20,6 +20,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createFirestoreBackend, type CloudStoreBackend } from './finary-store.ts';
 import { createSessionToken, isSessionSecretValid, verifyGoogleIdToken, verifySessionToken } from './google-auth.ts';
 import { prepareGeminiInput, type AiInputMessage } from './ai-limits.ts';
+import { createSyncStore, SYNC_MAX_PAYLOAD_BYTES, type SyncStore } from './sync-store.ts';
 
 // Cloud Run fournit PORT (8080 par défaut) et exige une écoute sur 0.0.0.0.
 const PORT = Number(process.env.PORT ?? process.env.FINARY_BACKEND_PORT ?? 8787);
@@ -1449,12 +1450,85 @@ async function buildSyncPayload(token: string): Promise<Record<string, unknown>>
   };
 }
 
+// --- Synchronisation entre appareils (Firestore chiffré, collection dédiée) --------
+// Le document agentIa/finary n'est jamais lu ni écrit par ces routes.
+let syncStoreInstance: SyncStore | null = null;
+function getSyncStore(): SyncStore | null {
+  const key = (process.env.TOKEN_ENC_KEY ?? '').trim();
+  if (!key) return null;
+  try {
+    if (!syncStoreInstance) syncStoreInstance = createSyncStore(key);
+    return syncStoreInstance;
+  } catch {
+    return null;
+  }
+}
+
+async function handleSyncRoute(request: Request, url: URL): Promise<Response> {
+  const storeSync = getSyncStore();
+  if (!storeSync) {
+    return json({ error: 'Synchronisation non configurée sur le backend (TOKEN_ENC_KEY manquant ou invalide).' }, 503);
+  }
+  // GET /api/sync/index : métadonnées (id, version, supprimé, date) sans contenu.
+  if (url.pathname === '/api/sync/index' && request.method === 'GET') {
+    try {
+      const documents = await storeSync.listDocuments();
+      return json({ documents });
+    } catch {
+      return json({ error: 'Lecture de la synchronisation impossible. Réessayez plus tard.' }, 503);
+    }
+  }
+  const docPrefix = '/api/sync/doc/';
+  const docId = url.pathname.startsWith(docPrefix) ? decodeURIComponent(url.pathname.slice(docPrefix.length)) : '';
+  if (url.pathname.startsWith(docPrefix) && request.method === 'GET') {
+    try {
+      const doc = await storeSync.getDocument(docId);
+      if (!doc) return json({ error: 'Document de synchronisation introuvable.' }, 404);
+      return json({ id: doc.id, version: doc.version, deleted: doc.deleted, updatedAt: doc.updatedAt, payload: doc.payload });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (/invalide/i.test(message)) return json({ error: 'Identifiant de document invalide.' }, 400);
+      return json({ error: 'Lecture de la synchronisation impossible. Réessayez plus tard.' }, 503);
+    }
+  }
+  if (url.pathname.startsWith(docPrefix) && request.method === 'PUT') {
+    const parsed = await readJsonBody(request, 4 * 1024 * 1024);
+    if (!parsed.ok) return json({ error: parsed.message }, parsed.status);
+    const body = (parsed.value && typeof parsed.value === 'object' ? parsed.value : {}) as Record<string, unknown>;
+    const expectedVersion = typeof body.expectedVersion === 'number' && Number.isInteger(body.expectedVersion) ? body.expectedVersion : -1;
+    if (expectedVersion < 0) return json({ error: 'Champ expectedVersion invalide.' }, 400);
+    const deleted = body.deleted === true;
+    const payload = body.payload === undefined ? (deleted ? { deleted: true } : undefined) : body.payload;
+    if (payload === undefined) return json({ error: 'Champ payload obligatoire.' }, 400);
+    try {
+      const result = await storeSync.putDocument({ id: docId, expectedVersion, payload, deleted });
+      if (result.conflict) {
+        return json(
+          { error: 'Version périmée : le document a changé sur un autre appareil.', code: 'version_conflict', currentVersion: result.currentVersion ?? 0 },
+          409,
+        );
+      }
+      if (result.tooLarge) {
+        return json({ error: `Document trop volumineux : limite de ${Math.round(SYNC_MAX_PAYLOAD_BYTES / 1000)} Ko après compression et chiffrement.` }, 413);
+      }
+      if (!result.ok || !result.doc) return json({ error: 'Écriture de la synchronisation impossible.' }, 503);
+      return json({ ok: true, ...result.doc });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '';
+      if (/invalide/i.test(message)) return json({ error: 'Identifiant de document invalide.' }, 400);
+      // Lecture ou écriture Firestore impossible : aucun contenu n'est journalisé.
+      return json({ error: 'Synchronisation indisponible : lecture ou écriture impossible.' }, 503);
+    }
+  }
+  return json({ error: 'Route de synchronisation introuvable.' }, 404);
+}
+
 // --- Serveur HTTP -------------------------------------------------------------
 
 function corsHeaders(origin: string): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Allow-Private-Network': 'true',
     Vary: 'Origin',
@@ -1491,8 +1565,9 @@ const server = Bun.serve({
       return json({ ok: true, service: 'jarvis-backend', time: new Date().toISOString() });
     }
 
-    // Limitation de débit générale par IP (toutes routes /api).
-    if (url.pathname.startsWith('/api/') && !allowRequest(`ip:${clientIp(request)}`, 120)) {
+    // Limitation de débit par IP (limite plus large pour la synchronisation multi-documents).
+    const apiLimit = url.pathname.startsWith('/api/sync/') ? 1200 : 120;
+    if (url.pathname.startsWith('/api/') && !allowRequest(`ip:${clientIp(request)}`, apiLimit)) {
       return withCors(json({ error: 'Trop de requêtes. Réessayez dans une minute.' }, 429));
     }
 
@@ -1554,6 +1629,10 @@ const server = Bun.serve({
       if (storeError && url.pathname.startsWith('/api/finary/')) {
         if (isOAuthCallback) return html('Stockage Finary indisponible', storeError);
         return withCors(json({ error: storeError }, 503));
+      }
+
+      if (url.pathname.startsWith('/api/sync/')) {
+        return withCors(await handleSyncRoute(request, url));
       }
 
       if (url.pathname === '/api/ai/models' && request.method === 'GET') {
