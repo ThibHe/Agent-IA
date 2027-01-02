@@ -17,6 +17,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createFirestoreBackend, type CloudStoreBackend } from './finary-store.ts';
 
 // Cloud Run fournit PORT (8080 par défaut) et exige une écoute sur 0.0.0.0.
 const PORT = Number(process.env.PORT ?? process.env.FINARY_BACKEND_PORT ?? 8787);
@@ -94,7 +95,7 @@ interface Store {
   scopes?: string[];
 }
 
-function loadStore(): Store {
+function loadStoreFile(): Store {
   try {
     if (existsSync(DATA_FILE)) return JSON.parse(readFileSync(DATA_FILE, 'utf8')) as Store;
   } catch {
@@ -103,17 +104,60 @@ function loadStore(): Store {
   return {};
 }
 
-function saveStore(store: Store) {
+function saveStoreFile(value: Store) {
   try {
     mkdirSync(DATA_DIR, { recursive: true });
-    writeFileSync(DATA_FILE, JSON.stringify(store, null, 2), { encoding: 'utf8', mode: 0o600 });
+    writeFileSync(DATA_FILE, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: 0o600 });
   } catch {
-    // Disque non inscriptible (ex. Cloud Run) : l’état reste en mémoire jusqu’au redémarrage.
     console.warn('Stockage local indisponible : état conservé en mémoire uniquement.');
   }
 }
 
-let store = loadStore();
+// Sur Cloud Run (K_SERVICE présent), le disque est éphémère : le store chiffré vit dans
+// Firestore (document agentIa/finary). En local, on garde le fichier backend/.data/finary.json.
+const CLOUD_RUN = Boolean((process.env.K_SERVICE ?? '').trim());
+const TOKEN_ENC_KEY = (process.env.TOKEN_ENC_KEY ?? '').trim();
+
+let store: Store = {};
+let cloudBackend: CloudStoreBackend | null = null;
+// Si Firestore est illisible, toute écriture est bloquée pour ne jamais écraser le document
+// existant avec un store vide. Les routes Finary renvoient alors une erreur claire.
+let storeError: string | null = null;
+
+if (CLOUD_RUN) {
+  try {
+    cloudBackend = createFirestoreBackend(TOKEN_ENC_KEY);
+  } catch (err) {
+    storeError = err instanceof Error ? err.message : 'Configuration du stockage Firestore invalide.';
+  }
+  if (cloudBackend) {
+    try {
+      const loaded = await cloudBackend.load();
+      if (loaded !== null && (typeof loaded !== 'object' || Array.isArray(loaded))) {
+        throw new Error('contenu inattendu');
+      }
+      store = (loaded as Store | null) ?? {};
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'erreur inconnue';
+      storeError = `Stockage Firestore illisible (${detail}). Écriture désactivée pour ne pas écraser les données.`;
+      cloudBackend = null;
+      store = {};
+    }
+  }
+  if (storeError) console.warn('Stockage Firestore indisponible : écritures désactivées.');
+} else {
+  store = loadStoreFile();
+}
+
+/** Attend la fin de l’écriture avant de rendre la main (Firestore sur Cloud Run, fichier en local). */
+async function saveStore(next: Store = store): Promise<void> {
+  if (CLOUD_RUN) {
+    if (!cloudBackend || storeError) throw new Error(storeError ?? 'Stockage Firestore indisponible.');
+    await cloudBackend.save(next);
+    return;
+  }
+  saveStoreFile(next);
+}
 
 function base64url(input: Uint8Array): string {
   return Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -579,7 +623,7 @@ async function registerClient(): Promise<string> {
   const data = JSON.parse(text) as { client_id?: string };
   if (!data.client_id) throw new Error('Réponse d’inscription OAuth sans client_id.');
   store.clientId = data.client_id;
-  saveStore(store);
+  await saveStore(store);
   return data.client_id;
 }
 
@@ -665,7 +709,9 @@ async function exchangeCode(code: string, verifier: string): Promise<StoredToken
   };
 }
 
-async function refreshTokens(): Promise<StoredTokens | null> {
+let refreshPromise: Promise<StoredTokens | null> | null = null;
+
+async function doRefreshTokens(): Promise<StoredTokens | null> {
   if (!store.tokens?.refresh_token) return null;
   const clientId = await registerClient();
   const body = new URLSearchParams({
@@ -689,8 +735,18 @@ async function refreshTokens(): Promise<StoredTokens | null> {
     scope: data.scope ?? store.tokens.scope,
     token_type: data.token_type ?? store.tokens.token_type,
   };
-  saveStore(store);
+  await saveStore(store);
   return store.tokens;
+}
+
+/** Un seul rafraîchissement de jeton à la fois : les appels concurrents partagent le même. */
+function refreshTokens(): Promise<StoredTokens | null> {
+  if (!refreshPromise) {
+    refreshPromise = doRefreshTokens().finally(() => {
+      refreshPromise = null;
+    });
+  }
+  return refreshPromise;
 }
 
 async function getAccessToken(): Promise<string | null> {
@@ -1363,7 +1419,7 @@ async function buildSyncPayload(token: string): Promise<Record<string, unknown>>
   const balanceSheet = itemRecord(overview.balance_sheet);
   store.lastSyncAt = nowISO;
   store.lastError = null;
-  saveStore(store);
+  await saveStore(store);
   return {
     syncedAt: nowISO,
     holdings,
@@ -1452,6 +1508,12 @@ const server = Bun.serve({
         }
       }
 
+      // Stockage Firestore illisible : erreur claire, aucune lecture ni écriture du store.
+      if (storeError && url.pathname.startsWith('/api/finary/')) {
+        if (isOAuthCallback) return html('Stockage Finary indisponible', storeError);
+        return withCors(json({ error: storeError }, 503));
+      }
+
       if (url.pathname === '/api/ai/models' && request.method === 'GET') {
         if (!GEMINI_API_KEY) {
           return withCors(aiError('Clé Gemini absente sur le backend (GEMINI_API_KEY).', 503));
@@ -1518,11 +1580,19 @@ const server = Bun.serve({
           store.tokens = await exchangeCode(code, pending.verifier);
           store.lastError = null;
           store.scopes = (store.tokens.scope ?? '').split(' ').filter(Boolean);
-          saveStore(store);
+          try {
+            await saveStore(store);
+          } catch (saveErr) {
+            return html('Connexion Finary impossible', saveErr instanceof Error ? saveErr.message : 'Écriture du stockage impossible.');
+          }
           return html('Connexion Finary réussie', 'L’accès en lecture seule est autorisé. Vous pouvez fermer cet onglet, puis cliquer sur « Vérifier le statut » dans JARVIS.');
         } catch (err) {
           store.lastError = err instanceof Error ? err.message : 'Erreur inconnue';
-          saveStore(store);
+          try {
+            await saveStore(store);
+          } catch {
+            /* écriture déjà signalée comme indisponible */
+          }
           return html('Connexion Finary impossible', store.lastError);
         }
       }
@@ -1544,10 +1614,16 @@ const server = Bun.serve({
       if (url.pathname === '/api/finary/disconnect' && request.method === 'POST') {
         const refresh = store.tokens?.refresh_token;
         const clientId = store.clientId;
+        const previous = { tokens: store.tokens, scopes: store.scopes, lastError: store.lastError };
         store.tokens = undefined;
         store.scopes = [];
         store.lastError = null;
-        saveStore(store);
+        try {
+          await saveStore(store);
+        } catch (err) {
+          Object.assign(store, previous);
+          throw err;
+        }
         if (refresh && clientId) {
           try {
             await fetch(CLERK_REVOKE, {
@@ -1565,9 +1641,13 @@ const server = Bun.serve({
       return json({ error: 'Route inconnue.' }, 404, origin);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Erreur inconnue';
-      if (url.pathname === '/api/finary/status' && request.method === 'GET') {
+      if (url.pathname === '/api/finary/status' && request.method === 'GET' && !storeError) {
         store.lastError = message;
-        saveStore(store);
+        try {
+          await saveStore(store);
+        } catch {
+          /* écriture déjà signalée comme indisponible */
+        }
         return withCors(json({ connected: false, lastSyncAt: store.lastSyncAt ?? null, scopes: [], authorizeUrl: null, error: message }));
       }
       return withCors(json({ error: message }, 500));

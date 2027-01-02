@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { decryptJson, encryptJson } from './finary-store.ts';
 
 const TOKEN = 'jeton-de-test-0123456789abcdef';
 const FAKE_GEMINI_KEY = 'cle-gemini-factice-pour-test';
@@ -46,6 +47,7 @@ async function startServer(port: number, env: Record<string, string>): Promise<R
       HOST: '127.0.0.1',
       FINARY_BACKEND_URL: `http://127.0.0.1:${port}`,
       JARVIS_DATA_DIR: dataDir,
+      K_SERVICE: '',
       ...env,
     },
     stdout: 'ignore',
@@ -294,6 +296,138 @@ describe('Façade Gemini compatible OpenAI', () => {
     const body = await response.text();
     expect(body).not.toContain(FAKE_GEMINI_KEY);
     expect(body).not.toContain(TOKEN);
+  });
+});
+
+describe('Persistance Finary chiffrée et Firestore', () => {
+  const ENC_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  const OTHER_KEY = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
+
+  interface Mocks {
+    state: { doc: string | null; failReads: boolean; failWrites: boolean; writes: number };
+    host: string;
+    stop: () => void;
+  }
+
+  function startMocks(options: { doc?: string | null; failReads?: boolean }): Mocks {
+    const state = {
+      doc: options.doc ?? null,
+      failReads: options.failReads ?? false,
+      failWrites: false,
+      writes: 0,
+    };
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(request) {
+        const url = new URL(request.url);
+        if (url.pathname === '/computeMetadata/v1/instance/service-accounts/default/token') {
+          return Response.json({ access_token: 'jeton-metadonnees-test', expires_in: 3600 });
+        }
+        if (url.pathname === '/computeMetadata/v1/project/project-id') {
+          return new Response('projet-test');
+        }
+        if (url.pathname.endsWith('/documents/agentIa/finary')) {
+          if (request.method === 'GET') {
+            if (state.failReads) return new Response('erreur', { status: 500 });
+            if (state.doc === null) return new Response('absent', { status: 404 });
+            return Response.json({ fields: { payload: { stringValue: state.doc } } });
+          }
+          if (request.method === 'PATCH') {
+            if (state.failWrites) return new Response('erreur', { status: 500 });
+            const body = (await request.json()) as { fields?: { payload?: { stringValue?: string } } };
+            state.doc = body.fields?.payload?.stringValue ?? null;
+            state.writes += 1;
+            return Response.json({});
+          }
+        }
+        return new Response('inconnu', { status: 404 });
+      },
+    });
+    return { state, host: `127.0.0.1:${server.port}`, stop: () => server.stop(true) };
+  }
+
+  test('chiffrement puis déchiffrement restitue le store, avec un IV aléatoire à chaque écriture', () => {
+    const value = { clientId: 'client-123', tokens: { access_token: 'secret-acces', refresh_token: 'secret-rafraichissement' }, scopes: ['openid'] };
+    const first = encryptJson(value, ENC_KEY);
+    const second = encryptJson(value, ENC_KEY);
+    expect(first).not.toBe(second);
+    expect(first).not.toContain('secret-acces');
+    expect(first).not.toContain('secret-rafraichissement');
+    expect(decryptJson(first, ENC_KEY)).toEqual(value);
+    expect(decryptJson(second, ENC_KEY)).toEqual(value);
+  });
+
+  test('une mauvaise clé ou des données altérées sont refusées', () => {
+    const payload = encryptJson({ tokens: { access_token: 'secret' } }, ENC_KEY);
+    expect(() => decryptJson(payload, OTHER_KEY)).toThrow();
+    expect(() => decryptJson(payload, 'trop-court')).toThrow();
+    const raw = Buffer.from(payload, 'base64');
+    raw[raw.length - 1] ^= 0xff;
+    expect(() => decryptJson(raw.toString('base64'), ENC_KEY)).toThrow();
+  });
+
+  test('lecture Firestore en échec : erreur claire et aucune écriture (pas d’écrasement)', async () => {
+    const original = encryptJson({ tokens: { access_token: 'a', refresh_token: 'r' } }, ENC_KEY);
+    const mock = startMocks({ doc: original, failReads: true });
+    const cloud = await startServer(18810, {
+      AGENT_IA_TOKEN: TOKEN,
+      K_SERVICE: 'agent-ia-backend',
+      TOKEN_ENC_KEY: ENC_KEY,
+      GCE_METADATA_HOST: mock.host,
+      FIRESTORE_EMULATOR_HOST: mock.host,
+    });
+    try {
+      const status = await fetch(`${cloud.url}/api/finary/status`, { headers: bearer() });
+      expect(status.status).toBe(503);
+      const data = (await status.json()) as { error?: string };
+      expect(data.error ?? '').toContain('Firestore');
+      expect(data.error ?? '').not.toContain(ENC_KEY);
+
+      const disconnect = await fetch(`${cloud.url}/api/finary/disconnect`, { method: 'POST', headers: bearer() });
+      expect(disconnect.status).toBe(503);
+      expect(mock.state.writes).toBe(0);
+      expect(mock.state.doc).toBe(original);
+    } finally {
+      cloud.stop();
+      mock.stop();
+    }
+  });
+
+  test('Cloud Run : lit Firestore chiffré et la déconnexion efface les jetons dans Firestore', async () => {
+    const initial = encryptJson(
+      {
+        tokens: { access_token: 'a', refresh_token: 'r', scope: 'openid offline_access' },
+        scopes: ['openid', 'offline_access'],
+        lastSyncAt: null,
+        lastError: null,
+      },
+      ENC_KEY,
+    );
+    const mock = startMocks({ doc: initial });
+    const cloud = await startServer(18811, {
+      AGENT_IA_TOKEN: TOKEN,
+      K_SERVICE: 'agent-ia-backend',
+      TOKEN_ENC_KEY: ENC_KEY,
+      GCE_METADATA_HOST: mock.host,
+      FIRESTORE_EMULATOR_HOST: mock.host,
+    });
+    try {
+      const status = await fetch(`${cloud.url}/api/finary/status`, { headers: bearer() });
+      expect(status.status).toBe(200);
+      expect(((await status.json()) as { connected?: boolean }).connected).toBe(true);
+
+      const disconnect = await fetch(`${cloud.url}/api/finary/disconnect`, { method: 'POST', headers: bearer() });
+      expect(disconnect.status).toBe(200);
+      // L’écriture est terminée avant la réponse : le document Firestore est déjà à jour.
+      expect(mock.state.writes).toBe(1);
+      const stored = decryptJson(mock.state.doc as string, ENC_KEY) as { tokens?: unknown; scopes?: string[] };
+      expect(stored.tokens).toBeUndefined();
+      expect(stored.scopes).toEqual([]);
+    } finally {
+      cloud.stop();
+      mock.stop();
+    }
   });
 });
 

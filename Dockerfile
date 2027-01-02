@@ -6,6 +6,7 @@ FROM oven/bun:1-alpine
 WORKDIR /app
 
 COPY backend/finary-server.ts ./backend/finary-server.ts
+COPY backend/finary-store.ts ./backend/finary-store.ts
 
 # Cloud Run envoie le trafic sur $PORT (8080 par défaut).
 ENV PORT=8080
