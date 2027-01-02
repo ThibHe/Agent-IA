@@ -47,6 +47,7 @@ export interface SyncPutResult {
 export function isValidSyncDocId(id: string): boolean {
   if (typeof id !== 'string') return false;
   if (CATEGORY_IDS.has(id)) return true;
+  if (/^backup_[A-Za-z0-9_-]{1,110}$/.test(id)) return true;
   return /^conv_[A-Za-z0-9_-]{1,140}$/.test(id);
 }
 

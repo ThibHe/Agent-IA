@@ -1,8 +1,9 @@
 import { Suspense, useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Outlet, useLocation } from 'react-router-dom';
-import { Eye, FlaskConical, Sparkles } from 'lucide-react';
+import { Link, Outlet, useLocation } from 'react-router-dom';
+import { AlertTriangle, Eye, FlaskConical, Sparkles } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { STORAGE_KEYS } from '../lib/storage';
+import { syncNeedsUserChoice } from '../lib/syncCore';
 import { useNow } from '../hooks/useNow';
 import { ConfirmDialog, PageSkeleton, ToastViewport } from './ui';
 import { Sidebar } from './Sidebar';
@@ -28,7 +29,7 @@ function persistSidebarCollapsed(value: boolean): void {
 }
 
 export function Layout() {
-  const { settings, finance, clearFinance, presentation, hasPin, exitPresentation, toast } = useApp();
+  const { settings, finance, clearFinance, presentation, hasPin, exitPresentation, sync, toast } = useApp();
   const location = useLocation();
   useNow(60_000); // Re-rend le bandeau et le pied de page à la minute.
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readSidebarCollapsed);
@@ -165,7 +166,31 @@ export function Layout() {
           </div>
         )}
 
-        <main id="contenu-principal" tabIndex={-1} className="mx-auto w-full max-w-[1680px] flex-1 px-5 pb-28 pt-7 outline-none sm:px-8 sm:pt-9 lg:px-12 lg:pb-20 lg:pt-11">
+        {syncNeedsUserChoice(sync.status) && (
+          <div className="border-b border-amber-400/20 bg-amber-400/[0.06]" role="alert" data-sync-warning="true">
+            <div className="mx-auto flex w-full max-w-[1680px] flex-col gap-2 px-5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:px-12">
+              <div className="flex min-w-0 items-start gap-2.5 text-[13px] leading-relaxed text-amber-100 sm:items-center">
+                <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-300 sm:mt-0" aria-hidden="true" />
+                <p>
+                  <span className="font-semibold">Synchronisation.</span>{' '}
+                  <span className="text-amber-100/85">
+                    {sync.status === 'conflict'
+                      ? 'Un choix est en attente : des données différentes existent sur cet appareil et sur le serveur.'
+                      : 'Une suppression importante attend votre confirmation.'}
+                  </span>
+                </p>
+              </div>
+              <Link
+                to="/parametres?focus=sync"
+                className="self-start rounded-full bg-amber-400/10 px-3.5 py-1.5 text-xs font-semibold text-amber-100 transition-all duration-300 hover:bg-amber-400/20 focus-visible:ring-2 focus-visible:ring-amber-300 sm:self-auto"
+              >
+                Ouvrir la synchronisation
+              </Link>
+            </div>
+          </div>
+        )}
+
+        <main id="contenu-principal" tabIndex={-1} className="mx-auto w-full max-w-[1680px] flex-1 px-5 pb-28 pt-7 outline-none sm:px-6 sm:pt-9 lg:px-12 lg:pb-20 lg:pt-11">
           <Suspense fallback={<PageSkeleton />}>
             <div key={location.pathname} className="animate-page-in">
               <Outlet />

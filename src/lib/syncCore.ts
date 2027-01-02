@@ -43,6 +43,7 @@ import { isValidISODate, toNumber, todayISO, uid } from './format';
 import { DEFAULT_NEWS_SOURCES } from './rss';
 import { asArray, isRecord } from './storage';
 import { normalizeAiActions } from './aiActions';
+import { DEFAULT_AI_MODEL } from './autoSetup';
 
 export type SyncCategoryId = 'settings' | 'finance' | 'agenda' | 'tasks' | 'news' | 'automations' | 'cars';
 
@@ -563,7 +564,7 @@ export function isBlankLocalSnapshot(snapshot: SyncSnapshot): boolean {
     settings.density === defaultSettings.density &&
     settings.reduceMotion === defaultSettings.reduceMotion &&
     (settings.ai.baseUrl === defaultUrl || settings.ai.baseUrl === '') &&
-    settings.ai.model === '' &&
+    (settings.ai.model === '' || settings.ai.model === DEFAULT_AI_MODEL) &&
     settings.ai.temperature === defaultSettings.ai.temperature &&
     settings.ai.shareFinance === defaultSettings.ai.shareFinance &&
     settings.ai.sharePersonal === defaultSettings.ai.sharePersonal &&
@@ -608,6 +609,247 @@ export type InitialSyncDecision = 'none' | 'upload' | 'download' | 'conflict';
 export function decideInitialSync(input: { localBlank: boolean; serverEmpty: boolean }): InitialSyncDecision {
   if (input.serverEmpty) return input.localBlank ? 'none' : 'upload';
   return input.localBlank ? 'download' : 'conflict';
+}
+
+// --- Fusion, sauvegardes et confirmations ----------------------------------------
+
+export interface RemoteSyncData {
+  hasSettings: boolean;
+  settingsRaw?: unknown;
+  finance?: FinanceData | null;
+  events?: AgendaEvent[];
+  tasks?: TaskItem[];
+  news?: NewsState;
+  automations?: Automation[];
+  cars?: CarCriteria | null;
+  conversations: Conversation[];
+}
+
+export interface SyncDataSummary {
+  conversations: number;
+  tasks: number;
+  events: number;
+  automations: number;
+  holdings: number;
+  liabilities: number;
+  transactions: number;
+  snapshots: number;
+  goals: number;
+  newsItems: number;
+}
+
+export interface InitialConflictInfo {
+  local: SyncDataSummary;
+  remote: SyncDataSummary;
+  /** Texte de confirmation pour « Garder cet appareil ». */
+  impactLocal: string;
+  /** Texte de confirmation pour « Garder le serveur ». */
+  impactServer: string;
+}
+
+export interface DestructiveCategoryChange {
+  id: SyncCategoryId;
+  label: string;
+  direction: 'upload' | 'download';
+  localCount: number;
+  remoteCount: number;
+}
+
+export interface DestructiveSyncPlan {
+  categories: DestructiveCategoryChange[];
+  conversationDeletions: number;
+  summary: string;
+}
+
+export const SYNC_CATEGORY_LABELS: Record<SyncCategoryId, string> = {
+  settings: 'Paramètres',
+  finance: 'Finances',
+  agenda: 'Agenda',
+  tasks: 'Tâches',
+  news: 'Actualités',
+  automations: 'Automatisations',
+  cars: 'Voitures',
+};
+
+export function summarizeSyncSnapshot(snapshot: SyncSnapshot): SyncDataSummary {
+  const finance = financeForSync(snapshot.finance);
+  return {
+    conversations: snapshot.conversations.length,
+    tasks: snapshot.tasks.length,
+    events: snapshot.events.length,
+    automations: snapshot.automations.length,
+    holdings: finance?.holdings.length ?? 0,
+    liabilities: finance?.liabilities.length ?? 0,
+    transactions: finance?.transactions.length ?? 0,
+    snapshots: finance?.snapshots.length ?? 0,
+    goals: finance?.goals.length ?? 0,
+    newsItems: snapshot.news.items.length,
+  };
+}
+
+export function summarizeRemoteData(remote: RemoteSyncData): SyncDataSummary {
+  const finance = remote.finance ?? null;
+  return {
+    conversations: remote.conversations.length,
+    tasks: remote.tasks?.length ?? 0,
+    events: remote.events?.length ?? 0,
+    automations: remote.automations?.length ?? 0,
+    holdings: finance?.holdings.length ?? 0,
+    liabilities: finance?.liabilities.length ?? 0,
+    transactions: finance?.transactions.length ?? 0,
+    snapshots: finance?.snapshots.length ?? 0,
+    goals: finance?.goals.length ?? 0,
+    newsItems: remote.news?.items.length ?? 0,
+  };
+}
+
+function countMissingById<T extends { id: string }>(source: T[], reference: T[]): number {
+  const ids = new Set(reference.map((item) => item.id));
+  return source.filter((item) => !ids.has(item.id)).length;
+}
+
+function describeLosses(parts: Array<[string, number]>): string {
+  const filtered = parts.filter(([, count]) => count > 0);
+  if (filtered.length === 0) return 'aucune donnée ne sera perdue';
+  return filtered.map(([label, count]) => `${count} ${label}`).join(', ');
+}
+
+/** Texte de confirmation pour un choix de première synchro (ce qui sera remplacé ou supprimé). */
+export function describeInitialChoiceImpact(choice: 'local' | 'server', local: SyncSnapshot, remote: RemoteSyncData): string {
+  const localFinance = financeForSync(local.finance);
+  const remoteFinance = remote.finance ?? null;
+  const localConversations = local.conversations;
+  const remoteConversations = remote.conversations;
+  const localTasks = local.tasks;
+  const remoteTasks = remote.tasks ?? [];
+  const localEvents = local.events;
+  const remoteEvents = remote.events ?? [];
+  const localAutomations = local.automations;
+  const remoteAutomations = remote.automations ?? [];
+
+  const lost = choice === 'local'
+    ? {
+        conversations: countMissingById(remoteConversations, localConversations),
+        tasks: countMissingById(remoteTasks, localTasks),
+        events: countMissingById(remoteEvents, localEvents),
+        automations: countMissingById(remoteAutomations, localAutomations),
+        holdings: localFinance ? countMissingById(remoteFinance?.holdings ?? [], localFinance.holdings) : 0,
+        liabilities: localFinance ? countMissingById(remoteFinance?.liabilities ?? [], localFinance.liabilities) : 0,
+        transactions: localFinance ? countMissingById(remoteFinance?.transactions ?? [], localFinance.transactions) : 0,
+        snapshots: localFinance ? countMissingById(remoteFinance?.snapshots ?? [], localFinance.snapshots) : 0,
+        goals: localFinance ? countMissingById(remoteFinance?.goals ?? [], localFinance.goals) : 0,
+      }
+    : {
+        conversations: countMissingById(localConversations, remoteConversations),
+        tasks: countMissingById(localTasks, remoteTasks),
+        events: countMissingById(localEvents, remoteEvents),
+        automations: countMissingById(localAutomations, remoteAutomations),
+        holdings: localFinance ? countMissingById(localFinance.holdings, remoteFinance?.holdings ?? []) : 0,
+        liabilities: localFinance ? countMissingById(localFinance.liabilities, remoteFinance?.liabilities ?? []) : 0,
+        transactions: localFinance ? countMissingById(localFinance.transactions, remoteFinance?.transactions ?? []) : 0,
+        snapshots: localFinance ? countMissingById(localFinance.snapshots, remoteFinance?.snapshots ?? []) : 0,
+        goals: localFinance ? countMissingById(localFinance.goals, remoteFinance?.goals ?? []) : 0,
+      };
+
+  const losses = describeLosses([
+    ['conversation(s)', lost.conversations],
+    ['tâche(s)', lost.tasks],
+    ['évènement(s)', lost.events],
+    ['automatisation(s)', lost.automations],
+    ['actif(s)', lost.holdings],
+    ['dette(s)', lost.liabilities],
+    ['transaction(s)', lost.transactions],
+    ['relevé(s)', lost.snapshots],
+    ['objectif(s)', lost.goals],
+  ]);
+  if (choice === 'local') {
+    return `Le serveur recevra les données de cet appareil. Seront supprimés ou remplacés côté serveur : ${losses}. Les paramètres du serveur seront remplacés par ceux de cet appareil. Une copie récupérable des données remplacées ou supprimées est conservée dans ce navigateur et sur le serveur avant l’opération.`;
+  }
+  return `Cet appareil recevra les données du serveur. Seront supprimés ou remplacés dans ce navigateur : ${losses}. Les paramètres de cet appareil seront remplacés par ceux du serveur. Une copie récupérable des données remplacées ou supprimées est conservée dans ce navigateur (export téléchargé et copie locale) et sur le serveur avant l’opération.`;
+}
+
+function unionById<T extends { id: string }>(local: T[], remote: T[]): T[] {
+  const seen = new Set(local.map((item) => item.id));
+  return [...local, ...remote.filter((item) => !seen.has(item.id))];
+}
+
+/**
+ * Fusion de première synchro : union par identifiant pour conversations, tâches,
+ * évènements, finances et automatisations ; aucune suppression. Paramètres, actualités
+ * et voitures : le serveur l'emporte s'ils existent.
+ */
+export function mergeLocalWithRemote(local: SyncSnapshot, remote: RemoteSyncData): SyncSnapshot {
+  const localFinance = financeForSync(local.finance);
+  const remoteFinance = remote.finance ?? null;
+  let finance = local.finance;
+  if (localFinance && remoteFinance) {
+    finance = {
+      holdings: unionById(localFinance.holdings, remoteFinance.holdings),
+      liabilities: unionById(localFinance.liabilities, remoteFinance.liabilities),
+      transactions: unionById(localFinance.transactions, remoteFinance.transactions),
+      snapshots: unionById(localFinance.snapshots, remoteFinance.snapshots),
+      goals: unionById(localFinance.goals, remoteFinance.goals),
+      demoMode: false,
+      sourceLabel: localFinance.sourceLabel ?? remoteFinance.sourceLabel,
+    };
+  }
+  const conversationMap = new Map<string, Conversation>();
+  for (const conversation of local.conversations) conversationMap.set(conversation.id, conversation);
+  for (const conversation of remote.conversations) {
+    const existing = conversationMap.get(conversation.id);
+    if (!existing || conversation.updatedAt > existing.updatedAt) conversationMap.set(conversation.id, conversation);
+  }
+  return {
+    settings: remote.hasSettings ? mergeSyncedSettings(local.settings, remote.settingsRaw) : local.settings,
+    finance,
+    events: unionById(local.events, remote.events ?? []),
+    tasks: unionById(local.tasks, remote.tasks ?? []),
+    news: remote.news ? normalizeSyncedNews(remote.news) : local.news,
+    automations: unionById(local.automations, remote.automations ?? []),
+    conversations: [...conversationMap.values()],
+    cars: remote.cars ?? local.cars,
+  };
+}
+
+/** Nombre d'éléments d'une catégorie (pour détecter une catégorie vidée). */
+export function categoryItemCount(id: SyncCategoryId, payload: unknown): number {
+  if (id === 'agenda') return normalizeSyncedEvents(payload).length;
+  if (id === 'tasks') return normalizeSyncedTasks(payload).length;
+  if (id === 'automations') return normalizeSyncedAutomations(payload).length;
+  if (id === 'finance') {
+    const f = normalizeSyncedFinance(payload);
+    return f ? f.holdings.length + f.liabilities.length + f.transactions.length + f.snapshots.length + f.goals.length : 0;
+  }
+  if (id === 'news') {
+    const news = newsForSync(normalizeSyncedNews(payload));
+    return news.items.length + news.favorites.length + news.sources.length;
+  }
+  return 1;
+}
+
+/** Vrai si un changement vide entièrement une catégorie non vide de l'autre côté. */
+export function isCategoryEmptying(id: SyncCategoryId, direction: 'upload' | 'download', localPayload: unknown, remotePayload: unknown): boolean {
+  if (id === 'settings' || id === 'cars') return false;
+  const localCount = categoryItemCount(id, localPayload);
+  const remoteCount = categoryItemCount(id, remotePayload);
+  return direction === 'upload' ? localCount === 0 && remoteCount > 0 : remoteCount === 0 && localCount > 0;
+}
+
+export function describeDestructivePlan(categories: DestructiveCategoryChange[], conversationDeletions: number): string {
+  const parts: string[] = [];
+  for (const change of categories) {
+    const toward = change.direction === 'upload' ? 'sur le serveur' : 'dans ce navigateur';
+    parts.push(`vider la catégorie « ${change.label} » ${toward} (${change.remoteCount} élément(s) ${change.direction === 'upload' ? 'sur le serveur' : 'dans ce navigateur'} → 0)`);
+  }
+  if (conversationDeletions > 0) {
+    parts.push(`supprimer ${conversationDeletions} conversation(s)`);
+  }
+  return `La synchronisation s’apprête à ${parts.join(' et ')}. Confirmez pour continuer, ou annulez : rien n’est modifié sans votre accord.`;
+}
+
+/** Vrai si l'état de synchro attend une décision visible de l'utilisateur. */
+export function syncNeedsUserChoice(status: string): boolean {
+  return status === 'conflict' || status === 'confirm';
 }
 
 /** Identifiants des conversations supprimées localement depuis la dernière synchro (à propager). */

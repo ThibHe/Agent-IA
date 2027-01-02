@@ -9,22 +9,28 @@
 // - Hors ligne : les modifications restent locales et seront envoyées plus tard.
 // ---------------------------------------------------------------------------
 
-import { authHeaders, handleUnauthorized } from './backendAuth';
+import { authHeaders, clearBackendToken, clearSessionToken, getBackendToken, handleUnauthorized, hasSession } from './backendAuth';
 import {
   DEFAULT_SYNC_CAR_CRITERIA,
   SYNC_CATEGORIES,
+  SYNC_CATEGORY_LABELS,
   SYNC_META_KEY,
   SYNC_RECOVERY_KEY,
   TOMBSTONE_PAYLOAD,
   buildCategoryPayloads,
+  categoryItemCount,
   conversationDocId,
   conversationIdFromDocId,
   decideInitialSync,
+  describeDestructivePlan,
+  describeInitialChoiceImpact,
   detectDeletedConversationIds,
   emptySyncMeta,
   hashPayload,
   isBlankCategoryPayload,
   isBlankLocalSnapshot,
+  isCategoryEmptying,
+  mergeLocalWithRemote,
   mergeSyncedSettings,
   normalizeSyncMeta,
   normalizeSyncedAutomations,
@@ -34,13 +40,21 @@ import {
   normalizeSyncedFinance,
   normalizeSyncedNews,
   normalizeSyncedTasks,
+  summarizeRemoteData,
+  summarizeSyncSnapshot,
+  type DestructiveCategoryChange,
+  type DestructiveSyncPlan,
+  type InitialConflictInfo,
+  type RemoteSyncData,
   type SyncApplied,
   type SyncCategoryId,
   type SyncMeta,
   type SyncSnapshot,
 } from './syncCore';
+import { buildBackupPayload } from './syncBackup';
+import { uid } from './format';
 import { isRecord, writeJSON } from './storage';
-import type { Conversation, Settings } from '../types';
+import type { BackupPayload, Conversation, Settings } from '../types';
 
 interface RemoteDocMeta {
   id: string;
@@ -57,15 +71,51 @@ type PutResponse =
   | { ok?: boolean; conflict?: boolean; currentVersion?: number; id?: string; version?: number; deleted?: boolean; updatedAt?: string; error?: string; code?: string }
   | Record<string, unknown>;
 
-export type SyncMode = 'auto' | 'resolve-local' | 'resolve-server';
+export type SyncMode = 'auto' | 'resolve-local' | 'resolve-server' | 'resolve-merge';
 
 export interface SyncRunResult {
-  status: 'synced' | 'offline' | 'error' | 'conflict' | 'unauthenticated';
+  status: 'synced' | 'offline' | 'error' | 'conflict' | 'confirm' | 'unauthenticated';
   error?: string;
   message?: string;
   meta: SyncMeta;
   applied: SyncApplied;
   recovered?: boolean;
+  conflict?: InitialConflictInfo;
+  destructive?: DestructiveSyncPlan;
+  backup?: BackupPayload;
+}
+
+/** Efface uniquement l'état local de synchronisation (métadonnées et récupération). */
+export function clearSyncLocalState(): void {
+  try {
+    window.localStorage.removeItem(SYNC_META_KEY);
+    window.localStorage.removeItem(SYNC_RECOVERY_KEY);
+  } catch {
+    // Stockage local indisponible : rien à effacer.
+  }
+}
+
+/** Vrai si une session ou un jeton de secours permet d'appeler le backend. */
+export function canSyncWithBackend(): boolean {
+  return hasSession() || Boolean(getBackendToken());
+}
+
+/**
+ * Prépare « Supprimer les données locales » : annule la synchro programmée, attend
+ * la fin d'une synchro en cours, efface l'état de synchro local puis déconnecte
+ * la session pour qu'aucune écriture ni suppression ne parte vers le serveur.
+ */
+export async function prepareLocalReset(deps: {
+  cancelScheduled: () => void;
+  clearQueued: () => void;
+  waitForInFlight: () => Promise<void>;
+}): Promise<void> {
+  deps.cancelScheduled();
+  deps.clearQueued();
+  await deps.waitForInFlight();
+  clearSyncLocalState();
+  clearSessionToken('signout');
+  clearBackendToken();
 }
 
 export interface RecoveryEntry {
@@ -221,7 +271,7 @@ function markConversationRemoved(id: string, applied: SyncApplied): void {
   if (applied.conversations) applied.conversations = applied.conversations.filter((item) => item.id !== id);
 }
 
-export async function runSync(options: { baseUrl: string; snapshot: SyncSnapshot; mode?: SyncMode }): Promise<SyncRunResult> {
+export async function runSync(options: { baseUrl: string; snapshot: SyncSnapshot; mode?: SyncMode; confirmedDestructive?: boolean }): Promise<SyncRunResult> {
   const { baseUrl, snapshot } = options;
   const mode: SyncMode = options.mode ?? 'auto';
   const meta: SyncMeta = loadSyncMeta();
@@ -276,6 +326,145 @@ export async function runSync(options: { baseUrl: string; snapshot: SyncSnapshot
         body: JSON.stringify({ expectedVersion, payload, deleted }),
       });
     },
+  };
+
+  /** Charge tous les documents serveur (hors copies de sécurité) et leur contenu normalisé. */
+  const loadRemoteData = async (currentIndex: Map<string, RemoteDocMeta>): Promise<{ docs: Map<string, RemoteDoc>; data: RemoteSyncData }> => {
+    const docs = new Map<string, RemoteDoc>();
+    const data: RemoteSyncData = { hasSettings: false, conversations: [] };
+    for (const remote of currentIndex.values()) {
+      if (remote.id.startsWith('backup_') || remote.deleted) continue;
+      const doc = await api.getDoc(remote.id);
+      if (!doc || doc.deleted) continue;
+      docs.set(remote.id, doc);
+      if (SYNC_CATEGORIES.includes(remote.id as SyncCategoryId)) {
+        const id = remote.id as SyncCategoryId;
+        if (id === 'settings') {
+          data.hasSettings = true;
+          data.settingsRaw = doc.payload;
+        } else if (id === 'finance') {
+          data.finance = normalizeSyncedFinance(doc.payload);
+        } else if (id === 'agenda') {
+          data.events = normalizeSyncedEvents(doc.payload);
+        } else if (id === 'tasks') {
+          data.tasks = normalizeSyncedTasks(doc.payload);
+        } else if (id === 'news') {
+          data.news = normalizeSyncedNews(doc.payload);
+        } else if (id === 'automations') {
+          data.automations = normalizeSyncedAutomations(doc.payload);
+        } else if (id === 'cars') {
+          data.cars = normalizeSyncedCars(doc.payload);
+        }
+      } else {
+        const convId = conversationIdFromDocId(remote.id);
+        if (convId) {
+          const conversation = normalizeSyncedConversation(doc.payload);
+          if (conversation) data.conversations.push(conversation);
+        }
+      }
+    }
+    return { docs, data };
+  };
+
+  const serializeRemoteDocs = (docs: Map<string, RemoteDoc>): { categories: Record<string, unknown>; conversations: Array<{ id: string; payload: unknown }> } => {
+    const categories: Record<string, unknown> = {};
+    const conversations: Array<{ id: string; payload: unknown }> = [];
+    for (const [docId, doc] of docs) {
+      if (SYNC_CATEGORIES.includes(docId as SyncCategoryId)) {
+        categories[docId] = doc.payload;
+      } else {
+        const convId = conversationIdFromDocId(docId);
+        if (convId) conversations.push({ id: convId, payload: doc.payload });
+      }
+    }
+    return { categories, conversations };
+  };
+
+  const serializeLocalSnapshot = (): { categories: Record<string, unknown>; conversations: unknown[] } => {
+    const localPayloads = buildCategoryPayloads(snapshot);
+    const categories: Record<string, unknown> = {};
+    for (const id of SYNC_CATEGORIES) {
+      if (localPayloads[id] !== undefined) categories[id] = localPayloads[id];
+    }
+    const conversations = snapshot.conversations
+      .map((conversation) => normalizeSyncedConversation(conversation))
+      .filter((conversation): conversation is Conversation => Boolean(conversation));
+    return { categories, conversations };
+  };
+
+  /** Copie de sécurité conservée sur le serveur avant un choix destructif. */
+  const createServerBackup = async (reason: string, data: unknown): Promise<void> => {
+    const backupId = uid('backup');
+    const payload = { kind: 'jarvis-sync-backup', reason, createdAt: new Date().toISOString(), data };
+    let result = await api.putDoc(backupId, 0, payload, false);
+    if (result.conflict && typeof result.currentVersion === 'number') {
+      result = await api.putDoc(backupId, result.currentVersion, payload, false);
+    }
+    if (result.conflict || typeof result.version !== 'number') {
+      throw new HttpError('Impossible de conserver la copie de sécurité sur le serveur : opération annulée.', 503);
+    }
+  };
+
+  /** Détecte, avant toute écriture, les changements qui videraient une catégorie ou supprimeraient > 3 conversations. */
+  const detectDestructiveSyncPlan = async (): Promise<DestructiveSyncPlan | null> => {
+    const currentIndex = await api.index();
+    const categories: DestructiveCategoryChange[] = [];
+    for (const id of SYNC_CATEGORIES) {
+      const payload = payloads[id];
+      if (payload === undefined) continue;
+      const localCount = categoryItemCount(id, payload);
+      const localHash = hashPayload(payload);
+      const remote = currentIndex.get(id);
+      const knownVersion = meta.versions[id];
+      const knownHash = meta.hashes[id];
+      let direction: 'upload' | 'download' | null = null;
+      if (knownHash === undefined) {
+        if (!remote) continue;
+        direction = isBlankCategoryPayload(id, payload) ? 'download' : 'upload';
+      } else if (!remote) {
+        continue;
+      } else if (remote.version === knownVersion) {
+        if (localHash !== knownHash) direction = 'upload';
+      } else if (localHash === knownHash) {
+        direction = 'download';
+      } else {
+        // Les deux côtés ont changé : l'écriture sera refusée (409), rien n'est vidé.
+        direction = null;
+      }
+      if (!direction || remote.deleted) continue;
+      if (direction === 'upload' && localCount !== 0) continue;
+      if (direction === 'download' && localCount === 0) continue;
+      const remoteDoc = await api.getDoc(id);
+      if (!remoteDoc || remoteDoc.deleted) continue;
+      if (isCategoryEmptying(id, direction, payload, remoteDoc.payload)) {
+        categories.push({
+          id,
+          label: SYNC_CATEGORY_LABELS[id],
+          direction,
+          localCount,
+          remoteCount: categoryItemCount(id, remoteDoc.payload),
+        });
+      }
+    }
+    let conversationDeletions = 0;
+    const localConvIds = new Set(snapshot.conversations.map((conversation) => conversation.id));
+    for (const convId of detectDeletedConversationIds(meta, snapshot.conversations)) {
+      const remote = currentIndex.get(conversationDocId(convId));
+      if (remote && !remote.deleted) conversationDeletions += 1;
+    }
+    for (const remote of currentIndex.values()) {
+      const convId = conversationIdFromDocId(remote.id);
+      if (!convId || !remote.deleted) continue;
+      if (meta.versions[remote.id] === remote.version) continue;
+      if (meta.hashes[remote.id] === hashPayload(TOMBSTONE_PAYLOAD)) continue;
+      if (localConvIds.has(convId)) conversationDeletions += 1;
+    }
+    if (categories.length === 0 && conversationDeletions <= 3) return null;
+    return {
+      categories,
+      conversationDeletions,
+      summary: describeDestructivePlan(categories, conversationDeletions),
+    };
   };
 
   const downloadDoc = async (id: string, doc: RemoteDoc): Promise<void> => {
@@ -382,19 +571,34 @@ export async function runSync(options: { baseUrl: string; snapshot: SyncSnapshot
 
     // --- Première synchronisation ------------------------------------------------
     if (!meta.initialized && mode === 'auto') {
-      const serverEmpty = index.size === 0;
+      const serverEmpty = ![...index.values()].some((doc) => !doc.id.startsWith('backup_'));
       const decision = decideInitialSync({ localBlank: isBlankLocalSnapshot(snapshot), serverEmpty });
       if (decision === 'none') {
         meta.initialized = true;
         return finish('synced');
       }
       if (decision === 'conflict') {
+        const remoteBundle = await loadRemoteData(index);
+        const conflictInfo: InitialConflictInfo = {
+          local: summarizeSyncSnapshot(snapshot),
+          remote: summarizeRemoteData(remoteBundle.data),
+          impactLocal: describeInitialChoiceImpact('local', snapshot, remoteBundle.data),
+          impactServer: describeInitialChoiceImpact('server', snapshot, remoteBundle.data),
+        };
         saveSyncMeta(meta);
-        return { status: 'conflict', meta: { ...meta }, applied, recovered };
+        return {
+          status: 'conflict',
+          meta: { ...meta, versions: { ...meta.versions }, hashes: { ...meta.hashes } },
+          applied,
+          recovered,
+          conflict: conflictInfo,
+          backup: buildBackupPayload(snapshot),
+        };
       }
       if (decision === 'download') {
         meta.initialized = true;
         for (const remote of index.values()) {
+          if (remote.id.startsWith('backup_')) continue;
           if (remote.deleted) {
             meta.versions[remote.id] = remote.version;
             if (conversationIdFromDocId(remote.id)) meta.hashes[remote.id] = hashPayload(TOMBSTONE_PAYLOAD);
@@ -424,8 +628,66 @@ export async function runSync(options: { baseUrl: string; snapshot: SyncSnapshot
     }
 
     // --- Résolution explicite du conflit de première synchro ---------------------
+    if (!meta.initialized && mode === 'resolve-merge') {
+      index = await api.index();
+      const remoteBundle = await loadRemoteData(index);
+      const merged = mergeLocalWithRemote(snapshot, remoteBundle.data);
+      const mergedPayloads = buildCategoryPayloads(merged);
+      meta.initialized = true;
+      saveSyncMeta(meta);
+      for (const id of SYNC_CATEGORIES) {
+        const payload = mergedPayloads[id];
+        if (payload === undefined) {
+          const remote = index.get(id);
+          if (remote) {
+            const doc = await api.getDoc(id);
+            if (doc) {
+              meta.versions[id] = doc.version;
+              meta.hashes[id] = hashPayload(doc.payload);
+            }
+          }
+          continue;
+        }
+        const localHash = hashPayload(payload);
+        let result = await api.putDoc(id, index.get(id)?.version ?? 0, payload, false);
+        if (result.conflict && typeof result.currentVersion === 'number') {
+          result = await api.putDoc(id, result.currentVersion, payload, false);
+        }
+        if (result.conflict || typeof result.version !== 'number') throw new HttpError('Conflit persistant lors de la fusion.', 409);
+        meta.versions[id] = result.version;
+        meta.hashes[id] = localHash;
+      }
+      for (const conversation of merged.conversations) {
+        const normalized = normalizeSyncedConversation(conversation);
+        if (!normalized) continue;
+        const docId = conversationDocId(normalized.id);
+        let result = await api.putDoc(docId, index.get(docId)?.version ?? 0, normalized, false);
+        if (result.conflict && typeof result.currentVersion === 'number') {
+          result = await api.putDoc(docId, result.currentVersion, normalized, false);
+        }
+        if (result.conflict || typeof result.version !== 'number') throw new HttpError('Conflit lors de la fusion des conversations.', 409);
+        meta.versions[docId] = result.version;
+        meta.hashes[docId] = hashPayload(normalized);
+      }
+      applied.settings = merged.settings;
+      if (!snapshot.finance.demoMode && snapshot.finance.sourceLabel !== 'Finary') applied.finance = merged.finance;
+      applied.events = merged.events;
+      applied.tasks = merged.tasks;
+      applied.news = merged.news;
+      applied.automations = merged.automations;
+      if (merged.cars) applied.cars = merged.cars;
+      applied.conversations = merged.conversations
+        .map((conversation) => normalizeSyncedConversation(conversation))
+        .filter((conversation): conversation is Conversation => Boolean(conversation));
+      return finish('synced');
+    }
+
     if (!meta.initialized && mode === 'resolve-local') {
       index = await api.index();
+      // Copie de sécurité avant de remplacer ou supprimer les données du serveur.
+      const remoteBundle = await loadRemoteData(index);
+      await createServerBackup('resolve-local', { overwrittenOnServer: serializeRemoteDocs(remoteBundle.docs) });
+      for (const [docId, doc] of remoteBundle.docs) saveRecoveryEntry(docId, doc.payload);
       meta.initialized = true;
       saveSyncMeta(meta);
       for (const id of SYNC_CATEGORIES) {
@@ -480,8 +742,19 @@ export async function runSync(options: { baseUrl: string; snapshot: SyncSnapshot
 
     if (!meta.initialized && mode === 'resolve-server') {
       index = await api.index();
+      // Copie de sécurité avant de remplacer ou supprimer les données locales.
+      await createServerBackup('resolve-server', { replacedOnDevice: serializeLocalSnapshot() });
+      const localForRecovery = buildCategoryPayloads(snapshot);
+      for (const id of SYNC_CATEGORIES) {
+        if (localForRecovery[id] !== undefined) saveRecoveryEntry(id, localForRecovery[id]);
+      }
+      for (const conversation of snapshot.conversations) {
+        const normalized = normalizeSyncedConversation(conversation);
+        if (normalized) saveRecoveryEntry(conversationDocId(normalized.id), normalized);
+      }
       meta.initialized = true;
       for (const remote of index.values()) {
+        if (remote.id.startsWith('backup_')) continue;
         if (remote.deleted) {
           meta.versions[remote.id] = remote.version;
           if (conversationIdFromDocId(remote.id)) meta.hashes[remote.id] = hashPayload(TOMBSTONE_PAYLOAD);
@@ -517,6 +790,21 @@ export async function runSync(options: { baseUrl: string; snapshot: SyncSnapshot
     }
 
     // --- Synchronisation normale -------------------------------------------------
+    // Confirmation demandée avant de vider une catégorie entière ou de supprimer plus de 3 conversations.
+    if (!options.confirmedDestructive) {
+      const destructive = await detectDestructiveSyncPlan();
+      if (destructive) {
+        saveSyncMeta(meta);
+        return {
+          status: 'confirm',
+          meta: { ...meta, versions: { ...meta.versions }, hashes: { ...meta.hashes } },
+          applied,
+          recovered,
+          destructive,
+        };
+      }
+    }
+
     for (const id of SYNC_CATEGORIES) {
       const payload = payloads[id];
       if (payload === undefined) {

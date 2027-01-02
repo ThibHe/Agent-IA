@@ -51,15 +51,24 @@ import { createDemoFinance } from '../lib/demo';
 import { fetchFinaryStatus, normalizeBackendUrl, syncFinary } from '../lib/finary';
 import { testAiConnection } from '../lib/ai';
 import {
+  canSyncWithBackend,
   hasRecoveryEntries,
   loadRecovery,
   loadSyncMeta,
+  prepareLocalReset,
   removeRecoveryEntry,
   restoreRecoveryToApplied,
   runSync,
   type SyncMode,
 } from '../lib/sync';
-import { normalizeSyncedCars, type SyncApplied, type SyncSnapshot } from '../lib/syncCore';
+import { triggerBackupDownload } from '../lib/syncBackup';
+import {
+  normalizeSyncedCars,
+  type DestructiveSyncPlan,
+  type InitialConflictInfo,
+  type SyncApplied,
+  type SyncSnapshot,
+} from '../lib/syncCore';
 import { consumeExpiredSessionFlag, getBackendToken, hasSession, onSessionChange } from '../lib/backendAuth';
 import {
   IDLE_FINARY_AUTO_SYNC,
@@ -483,11 +492,15 @@ function usePersistentState<T>(key: string, initializer: () => T): [T, Dispatch<
 // ---------------------------------------------------------------------------
 
 export interface SyncState {
-  status: 'idle' | 'syncing' | 'synced' | 'offline' | 'error' | 'conflict' | 'unauthenticated';
+  status: 'idle' | 'syncing' | 'synced' | 'offline' | 'error' | 'conflict' | 'confirm' | 'unauthenticated';
   lastSyncAt: string | null;
   error: string | null;
   message: string | null;
   hasRecovery: boolean;
+  /** Détail du conflit de première synchro (choix en attente). */
+  conflict: InitialConflictInfo | null;
+  /** Détail de la confirmation demandée avant une suppression massive. */
+  destructive: DestructiveSyncPlan | null;
 }
 
 interface AppContextValue {
@@ -548,7 +561,9 @@ interface AppContextValue {
   /** Synchronisation entre appareils (paramètres, données, conversations). */
   sync: SyncState;
   syncNow: () => Promise<void>;
-  resolveInitialSync: (choice: 'local' | 'server') => Promise<void>;
+  resolveInitialSync: (choice: 'merge' | 'local' | 'server') => Promise<void>;
+  confirmDestructiveSync: () => Promise<void>;
+  cancelDestructiveSync: () => void;
   restoreSyncRecovery: () => void;
 }
 
@@ -931,11 +946,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     error: null,
     message: null,
     hasRecovery: hasRecoveryEntries(),
+    conflict: null,
+    destructive: null,
   }));
   const syncInFlightRef = useRef(false);
   const syncQueuedRef = useRef(false);
   const syncTimerRef = useRef<number | null>(null);
+  const syncPromiseRef = useRef<Promise<void> | null>(null);
   const syncNowRef = useRef<() => Promise<void>>(async () => {});
+  const resetInProgressRef = useRef(false);
+  const conflictBackupDownloadedRef = useRef(false);
 
   const readSyncSnapshot = useCallback((): SyncSnapshot => {
     return {
@@ -997,9 +1017,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [setAutomationsBase, setChat, setFinanceBase, setNewsBase, setSettings]);
 
   const performSync = useCallback(
-    async (mode: SyncMode = 'auto'): Promise<void> => {
-      if (presentationRef.current) return;
-      if (!hasSession() && !getBackendToken()) {
+    async (mode: SyncMode = 'auto', options: { confirmedDestructive?: boolean } = {}): Promise<void> => {
+      if (presentationRef.current || resetInProgressRef.current) return;
+      if (!canSyncWithBackend()) {
         setSync((previous) => (previous.status === 'unauthenticated' ? previous : { ...previous, status: 'unauthenticated', error: null }));
         return;
       }
@@ -1014,36 +1034,80 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       syncInFlightRef.current = true;
       setSync((previous) => ({ ...previous, status: 'syncing', error: null, message: null }));
-      try {
-        const result = await runSync({ baseUrl, snapshot: readSyncSnapshot(), mode });
-        applySyncApplied(result.applied);
-        setSync({
-          status: result.status,
-          lastSyncAt: result.meta.lastSyncAt,
-          error: result.error ?? null,
-          message: result.message ?? null,
-          hasRecovery: hasRecoveryEntries(),
-        });
-      } catch (error) {
-        setSync((previous) => ({
-          ...previous,
-          status: 'error',
-          error: error instanceof Error ? error.message : 'La synchronisation a échoué.',
-        }));
-      } finally {
-        syncInFlightRef.current = false;
-        if (syncQueuedRef.current) {
-          syncQueuedRef.current = false;
-          if (syncTimerRef.current === null) {
-            syncTimerRef.current = window.setTimeout(() => {
-              syncTimerRef.current = null;
-              void syncNowRef.current();
-            }, 800);
+      let runPromise: Promise<void> | null = null;
+      runPromise = (async (): Promise<void> => {
+        try {
+          const result = await runSync({
+            baseUrl,
+            snapshot: readSyncSnapshot(),
+            mode,
+            confirmedDestructive: options.confirmedDestructive === true,
+          });
+          applySyncApplied(result.applied);
+          if (result.status === 'conflict') {
+            if (result.backup && !conflictBackupDownloadedRef.current) {
+              const downloaded = triggerBackupDownload(result.backup, settingsRef.current.assistantName, 'avant-synchro');
+              conflictBackupDownloadedRef.current = true;
+              if (!downloaded) {
+                toast('L’export de sauvegarde automatique n’a pas pu être téléchargé. Exportez une sauvegarde avant de choisir.', 'error');
+              }
+            }
+            setSync({
+              status: 'conflict',
+              lastSyncAt: result.meta.lastSyncAt,
+              error: null,
+              message: 'Première synchronisation : un export de sauvegarde local a été téléchargé. Choisissez comment synchroniser.',
+              hasRecovery: hasRecoveryEntries(),
+              conflict: result.conflict ?? null,
+              destructive: null,
+            });
+          } else if (result.status === 'confirm') {
+            setSync((previous) => ({
+              ...previous,
+              status: 'confirm',
+              lastSyncAt: result.meta.lastSyncAt,
+              error: null,
+              message: null,
+              hasRecovery: hasRecoveryEntries(),
+              conflict: null,
+              destructive: result.destructive ?? null,
+            }));
+          } else {
+            if (result.status === 'synced') conflictBackupDownloadedRef.current = false;
+            setSync({
+              status: result.status,
+              lastSyncAt: result.meta.lastSyncAt,
+              error: result.error ?? null,
+              message: result.message ?? null,
+              hasRecovery: hasRecoveryEntries(),
+              conflict: null,
+              destructive: null,
+            });
+          }
+        } catch (error) {
+          setSync((previous) => ({
+            ...previous,
+            status: 'error',
+            error: error instanceof Error ? error.message : 'La synchronisation a échoué.',
+          }));
+        } finally {
+          syncInFlightRef.current = false;
+          if (syncPromiseRef.current === runPromise) syncPromiseRef.current = null;
+          if (syncQueuedRef.current && !resetInProgressRef.current) {
+            syncQueuedRef.current = false;
+            if (syncTimerRef.current === null) {
+              syncTimerRef.current = window.setTimeout(() => {
+                syncTimerRef.current = null;
+                void syncNowRef.current();
+              }, 800);
+            }
           }
         }
-      }
+      })();
+      syncPromiseRef.current = runPromise;
+      await runPromise;
     },
-    [applySyncApplied, readSyncSnapshot],
+    [applySyncApplied, readSyncSnapshot, toast],
   );
 
   const syncNow = useCallback(async (): Promise<void> => {
@@ -1052,8 +1116,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   syncNowRef.current = syncNow;
 
   const scheduleSync = useCallback((delay = 1500): void => {
-    if (presentationRef.current) return;
-    if (!hasSession() && !getBackendToken()) return;
+    if (presentationRef.current || resetInProgressRef.current) return;
+    if (!canSyncWithBackend()) return;
     if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
     syncTimerRef.current = window.setTimeout(() => {
       syncTimerRef.current = null;
@@ -1062,11 +1126,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const resolveInitialSync = useCallback(
-    async (choice: 'local' | 'server'): Promise<void> => {
-      await performSync(choice === 'local' ? 'resolve-local' : 'resolve-server');
+    async (choice: 'merge' | 'local' | 'server'): Promise<void> => {
+      await performSync(choice === 'merge' ? 'resolve-merge' : choice === 'local' ? 'resolve-local' : 'resolve-server');
     },
     [performSync],
   );
+
+  const confirmDestructiveSync = useCallback(async (): Promise<void> => {
+    await performSync('auto', { confirmedDestructive: true });
+  }, [performSync]);
+
+  const cancelDestructiveSync = useCallback((): void => {
+    setSync((previous) => ({
+      ...previous,
+      status: previous.lastSyncAt ? 'synced' : 'idle',
+      error: null,
+      message: 'Synchronisation annulée : aucune donnée n’a été supprimée.',
+      destructive: null,
+      conflict: null,
+    }));
+  }, []);
 
   const restoreSyncRecovery = useCallback((): void => {
     if (blocked()) return;
@@ -1484,19 +1563,59 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const resetAll = useCallback(async () => {
     if (blocked()) return;
-    setSettings(mergeSettings(DEFAULT_SETTINGS));
-    setFinance({ ...EMPTY_FINANCE });
-    setAgenda({ events: [], tasks: [] });
-    setChat(EMPTY_CHAT);
-    setNews(emptyNews());
-    setAutomations([]);
-    remindedRef.current = new Set();
-    removeKey(STORAGE_KEYS.reminded);
-    removeKey(STORAGE_KEYS.chatUi);
+    resetInProgressRef.current = true;
     try {
-      await clearDocuments();
-    } catch {
-      // IndexedDB peut être indisponible : le reste des données est déjà effacé.
+      // Rester strictement local : annuler la synchro programmée, attendre la fin
+      // d'une synchro en cours, effacer l'état de synchro puis déconnecter la session
+      // pour qu'aucune écriture ni suppression ne parte vers le serveur.
+      await prepareLocalReset({
+        cancelScheduled: () => {
+          if (syncTimerRef.current !== null) {
+            window.clearTimeout(syncTimerRef.current);
+            syncTimerRef.current = null;
+          }
+        },
+        clearQueued: () => {
+          syncQueuedRef.current = false;
+        },
+        waitForInFlight: async () => {
+          if (syncPromiseRef.current) {
+            try {
+              await syncPromiseRef.current;
+            } catch {
+              // La synchro en cours est terminée (ou en erreur) : on continue l'effacement local.
+            }
+          }
+        },
+      });
+      conflictBackupDownloadedRef.current = false;
+      setSync({
+        status: 'idle',
+        lastSyncAt: null,
+        error: null,
+        message: 'Données locales effacées. La synchronisation est déconnectée : rien n’a été envoyé au serveur.',
+        hasRecovery: false,
+        conflict: null,
+        destructive: null,
+      });
+      setSessionActive(false);
+      setSessionExpired(false);
+      setSettings(mergeSettings(DEFAULT_SETTINGS));
+      setFinance({ ...EMPTY_FINANCE });
+      setAgenda({ events: [], tasks: [] });
+      setChat(EMPTY_CHAT);
+      setNews(emptyNews());
+      setAutomations([]);
+      remindedRef.current = new Set();
+      removeKey(STORAGE_KEYS.reminded);
+      removeKey(STORAGE_KEYS.chatUi);
+      try {
+        await clearDocuments();
+      } catch {
+        // IndexedDB peut être indisponible : le reste des données est déjà effacé.
+      }
+    } finally {
+      resetInProgressRef.current = false;
     }
   }, [setSettings, setFinance, setAgenda, setChat, setNews, setAutomations]);
 
@@ -1545,6 +1664,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sync,
       syncNow,
       resolveInitialSync,
+      confirmDestructiveSync,
+      cancelDestructiveSync,
       restoreSyncRecovery,
     }),
     [
@@ -1590,6 +1711,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       sync,
       syncNow,
       resolveInitialSync,
+      confirmDestructiveSync,
+      cancelDestructiveSync,
       restoreSyncRecovery,
     ],
   );

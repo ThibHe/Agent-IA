@@ -59,6 +59,7 @@ const FOCUS_MAP: Record<string, { section: SectionId; target: string }> = {
   notifications: { section: 'compte', target: 'settings-notifications' },
   connexions: { section: 'connexions', target: 'settings-connexions' },
   ia: { section: 'connexions', target: 'settings-ia' },
+  sync: { section: 'connexions', target: 'settings-sync' },
   finary: { section: 'connexions', target: 'settings-finary' },
   n8n: { section: 'connexions', target: 'settings-n8n' },
   apparence: { section: 'apparence', target: 'settings-apparence' },
@@ -212,6 +213,8 @@ export default function Settings() {
     sync,
     syncNow,
     resolveInitialSync,
+    confirmDestructiveSync,
+    cancelDestructiveSync,
     restoreSyncRecovery,
     toast,
   } = useApp();
@@ -610,6 +613,7 @@ export default function Settings() {
   const importInputRef = useRef<HTMLInputElement>(null);
   const [pendingImport, setPendingImport] = useState<{ name: string; payload: unknown; summary: string } | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [pendingSyncChoice, setPendingSyncChoice] = useState<'local' | 'server' | null>(null);
   const [resetting, setResetting] = useState(false);
 
   const handleExport = () => {
@@ -1131,7 +1135,9 @@ export default function Settings() {
                                 : sync.status === 'error'
                                   ? 'Erreur'
                                   : sync.status === 'conflict'
-                                    ? 'Choix nécessaire'
+                                  ? 'Choix nécessaire'
+                                  : sync.status === 'confirm'
+                                    ? 'Confirmation requise'
                                     : sync.status === 'unauthenticated'
                                       ? 'Connexion requise'
                                       : 'Jamais synchronisé'}
@@ -1160,14 +1166,43 @@ export default function Settings() {
                   <div className="mt-4 rounded-xl border border-amber-400/30 bg-amber-400/[0.05] p-4">
                     <p className="text-xs font-medium text-ink">Données différentes sur cet appareil et sur le serveur</p>
                     <p className="mt-1 text-[11px] leading-relaxed text-muted">
-                      Première synchronisation : choisissez quelles données garder. Rien n’est écrasé sans votre choix.
+                      Première synchronisation : un export de sauvegarde local a été téléchargé automatiquement. Choisissez comment synchroniser. Rien n’est écrasé ni supprimé sans votre choix.
+                    </p>
+                    {sync.conflict && (
+                      <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                        Cet appareil : {sync.conflict.local.conversations} conversation(s), {sync.conflict.local.tasks} tâche(s), {sync.conflict.local.events} évènement(s), {sync.conflict.local.automations} automatisation(s).
+                        Serveur : {sync.conflict.remote.conversations} conversation(s), {sync.conflict.remote.tasks} tâche(s), {sync.conflict.remote.events} évènement(s), {sync.conflict.remote.automations} automatisation(s).
+                      </p>
+                    )}
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button type="button" className="btn-primary !py-2 !text-xs" onClick={() => void resolveInitialSync('merge')}>
+                        Fusionner (recommandé)
+                      </button>
+                      <button type="button" className="btn-secondary !py-2 !text-xs" onClick={() => setPendingSyncChoice('local')}>
+                        Garder cet appareil
+                      </button>
+                      <button type="button" className="btn-secondary !py-2 !text-xs" onClick={() => setPendingSyncChoice('server')}>
+                        Garder le serveur
+                      </button>
+                    </div>
+                    <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                      Fusionner réunit les données des deux côtés par identifiant, sans aucune suppression ; pour les paramètres, le serveur l’emporte. Les deux autres choix demandent une confirmation et conservent une copie récupérable de ce qui est remplacé ou supprimé.
+                    </p>
+                  </div>
+                )}
+
+                {sync.status === 'confirm' && (
+                  <div className="mt-4 rounded-xl border border-amber-400/30 bg-amber-400/[0.05] p-4" role="alert">
+                    <p className="text-xs font-medium text-ink">Confirmation demandée avant une suppression importante</p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                      {sync.destructive?.summary ?? 'La synchronisation s’apprête à supprimer des données. Confirmez pour continuer.'}
                     </p>
                     <div className="mt-3 flex flex-wrap gap-2">
-                      <button type="button" className="btn-primary !py-2 !text-xs" onClick={() => void resolveInitialSync('local')}>
-                        Garder mes données locales
+                      <button type="button" className="btn-primary !py-2 !text-xs" onClick={() => void confirmDestructiveSync()}>
+                        Confirmer la synchronisation
                       </button>
-                      <button type="button" className="btn-secondary !py-2 !text-xs" onClick={() => void resolveInitialSync('server')}>
-                        Garder les données du serveur
+                      <button type="button" className="btn-secondary !py-2 !text-xs" onClick={cancelDestructiveSync}>
+                        Annuler
                       </button>
                     </div>
                   </div>
@@ -1188,7 +1223,7 @@ export default function Settings() {
                 {sync.hasRecovery && (
                   <div className="mt-3 flex flex-col gap-2 rounded-xl border border-border/70 bg-white/[0.025] p-3.5 sm:flex-row sm:items-center sm:justify-between">
                     <p className="text-[11px] leading-relaxed text-muted">
-                      Une version locale écartée lors d’un conflit est conservée dans ce navigateur.
+                      Une copie de données remplacées ou écartées lors d’un conflit ou d’un choix de synchro est conservée dans ce navigateur.
                     </p>
                     <button type="button" className="btn-secondary shrink-0 !py-2 !text-xs" onClick={restoreSyncRecovery}>
                       Restaurer la version locale
@@ -1763,12 +1798,29 @@ export default function Settings() {
         confirmLabel="Remplacer et importer"
       />
       <ConfirmDialog
+        open={pendingSyncChoice !== null}
+        onClose={() => setPendingSyncChoice(null)}
+        onConfirm={() => {
+          const choice = pendingSyncChoice;
+          setPendingSyncChoice(null);
+          if (choice) void resolveInitialSync(choice);
+        }}
+        tone="danger"
+        title={pendingSyncChoice === 'local' ? 'Garder cet appareil et remplacer le serveur ?' : 'Garder le serveur et remplacer cet appareil ?'}
+        description={
+          pendingSyncChoice === 'local'
+            ? sync.conflict?.impactLocal ?? 'Les données du serveur seront remplacées par celles de cet appareil. Une copie récupérable est conservée.'
+            : sync.conflict?.impactServer ?? 'Les données de cet appareil seront remplacées par celles du serveur. Une copie récupérable est conservée.'
+        }
+        confirmLabel={pendingSyncChoice === 'local' ? 'Remplacer le serveur' : 'Remplacer cet appareil'}
+      />
+      <ConfirmDialog
         open={confirmResetOpen}
         onClose={() => setConfirmResetOpen(false)}
         onConfirm={confirmReset}
         loading={resetting}
         title="Effacer toutes les données locales ?"
-        description="Toutes les données de l’application dans ce navigateur seront supprimées : finances, agenda et tâches, conversations, actualités, automatisations, documents et préférences. Les données effacées ne peuvent pas être récupérées sans sauvegarde."
+        description="Toutes les données de l’application dans ce navigateur seront supprimées : finances, agenda et tâches, conversations, actualités, automatisations, documents et préférences. L’effacement reste local : l’état de synchronisation est effacé, la session est déconnectée, et rien n’est envoyé ni supprimé sur le serveur (aucune écriture ni suppression distante). Les données effacées ne peuvent pas être récupérées sans sauvegarde."
         confirmLabel="Tout effacer définitivement"
       />
     </div>

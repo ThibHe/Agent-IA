@@ -25,12 +25,25 @@ import {
   DEFAULT_SYNC_CAR_CRITERIA,
   TOMBSTONE_PAYLOAD,
   decideInitialSync,
+  describeInitialChoiceImpact,
   detectDeletedConversationIds,
   hashPayload,
   isBlankLocalSnapshot,
+  mergeLocalWithRemote,
+  summarizeRemoteData,
+  summarizeSyncSnapshot,
+  syncNeedsUserChoice,
   type SyncMeta,
   type SyncSnapshot,
 } from '../src/lib/syncCore.ts';
+import {
+  canSyncWithBackend,
+  loadRecovery,
+  loadSyncMeta,
+  prepareLocalReset,
+  runSync,
+} from '../src/lib/sync.ts';
+import { buildBackupPayload } from '../src/lib/syncBackup.ts';
 import { DEFAULT_AI_BASE_URL, DEFAULT_SETTINGS, type AgendaEvent, type FinanceData, type TaskItem } from '../src/types.ts';
 import { DEFAULT_NEWS_SOURCES } from '../src/lib/rss.ts';
 import {
@@ -734,6 +747,358 @@ describe('Synchronisation entre appareils chiffrée et versionnée', () => {
     const response = await putSyncDoc('news', 0, huge);
     expect(response.status).toBe(413);
     expect(mock.docs.has('agentIaSync/news')).toBe(false);
+  });
+
+  // --- Corrections de synchronisation -------------------------------------------------
+
+  interface FakeBrowser {
+    localStorage: ReturnType<typeof makeStorage>;
+    sessionStorage: ReturnType<typeof makeStorage>;
+    restore: () => void;
+  }
+
+  function makeStorage() {
+    const map = new Map<string, string>();
+    return {
+      getItem: (key: string): string | null => (map.has(key) ? (map.get(key) as string) : null),
+      setItem: (key: string, value: string): void => {
+        map.set(key, String(value));
+      },
+      removeItem: (key: string): void => {
+        map.delete(key);
+      },
+      clear: (): void => {
+        map.clear();
+      },
+      get length(): number {
+        return map.size;
+      },
+    };
+  }
+
+  function installFakeBrowser(token: string = TOKEN): FakeBrowser {
+    const localStorage = makeStorage();
+    const sessionStorage = makeStorage();
+    if (token) sessionStorage.setItem('jarvis.backendToken.v1', token);
+    const previousWindow = (globalThis as { window?: unknown }).window;
+    (globalThis as { window?: unknown }).window = {
+      localStorage,
+      sessionStorage,
+      dispatchEvent: () => true,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      setTimeout: (callback: () => void, ms?: number) => setTimeout(callback, ms) as unknown as number,
+      clearTimeout: (id: number) => clearTimeout(id),
+    };
+    return { localStorage, sessionStorage, restore: () => { (globalThis as { window?: unknown }).window = previousWindow; } };
+  }
+
+  test('point 1 : resetAll local annule, attend la synchro en cours, efface meta/récupération, déconnecte et n’envoie rien', async () => {
+    const env = installFakeBrowser(TOKEN);
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    try {
+      env.localStorage.setItem('jarvis.sync.meta.v1', JSON.stringify({ initialized: true, versions: { settings: 2 }, hashes: { settings: 'abc' }, lastSyncAt: null }));
+      env.localStorage.setItem('jarvis.sync.recovery.v1', JSON.stringify({ settings: { payload: {}, savedAt: 'x' } }));
+      expect(canSyncWithBackend()).toBe(true);
+      globalThis.fetch = (async () => {
+        fetchCalls += 1;
+        throw new Error('aucune requête serveur ne doit partir');
+      }) as unknown as typeof fetch;
+
+      const order: string[] = [];
+      let releaseInFlight: () => void = () => {};
+      const inFlight = new Promise<void>((resolve) => {
+        releaseInFlight = resolve;
+      });
+      const resetting = prepareLocalReset({
+        cancelScheduled: () => order.push('cancel'),
+        clearQueued: () => order.push('clear'),
+        waitForInFlight: async () => {
+          order.push('wait-start');
+          await inFlight;
+          order.push('wait-end');
+        },
+      });
+      await Bun.sleep(5);
+      // Tant que la synchro en cours n'est pas terminée, rien n'est effacé.
+      expect(order).toEqual(['cancel', 'clear', 'wait-start']);
+      expect(env.localStorage.getItem('jarvis.sync.meta.v1')).not.toBeNull();
+      releaseInFlight();
+      await resetting;
+      expect(order).toEqual(['cancel', 'clear', 'wait-start', 'wait-end']);
+      expect(env.localStorage.getItem('jarvis.sync.meta.v1')).toBeNull();
+      expect(env.localStorage.getItem('jarvis.sync.recovery.v1')).toBeNull();
+      expect(env.localStorage.getItem('jarvis.sessionToken.v1')).toBeNull();
+      expect(env.sessionStorage.getItem('jarvis.backendToken.v1')).toBeNull();
+      expect(canSyncWithBackend()).toBe(false);
+      expect(loadSyncMeta().initialized).toBe(false);
+      expect(loadRecovery()).toEqual({});
+      // Aucune écriture ni suppression n'a été envoyée au serveur.
+      expect(fetchCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      env.restore();
+    }
+  });
+
+  test('point 3 : appareil vierge avec URL et modèle par défaut remplis automatiquement', () => {
+    const snapshot = blankSnapshot();
+    expect(isBlankLocalSnapshot(snapshot)).toBe(true);
+    snapshot.settings = {
+      ...snapshot.settings,
+      ai: { ...snapshot.settings.ai, baseUrl: DEFAULT_AI_BASE_URL, model: DEFAULT_AI_MODEL },
+    };
+    expect(isBlankLocalSnapshot(snapshot)).toBe(true);
+    snapshot.settings = { ...snapshot.settings, ai: { ...snapshot.settings.ai, model: 'modele-personnalise' } };
+    expect(isBlankLocalSnapshot(snapshot)).toBe(false);
+  });
+
+  test('point 2 : fusion par identifiant sans suppression, paramètres serveur prioritaires', () => {
+    const local = blankSnapshot();
+    local.settings = { ...local.settings, assistantName: 'Local' };
+    local.tasks = [{ id: 't_local', title: 'Tâche locale', priority: 'medium', done: false }];
+    local.events = [{ id: 'e_common', title: 'Évènement local', date: '2027-01-05', reminderMinutes: null }];
+    local.finance = {
+      ...local.finance,
+      holdings: [{ id: 'h_local', name: 'Actif local', symbol: '', category: 'actions', quantity: 1, avgPrice: 10, currentPrice: 12, currency: 'EUR', updatedAt: '2027-01-01T00:00:00.000Z' }],
+    };
+    local.conversations = [
+      { id: 'c_local', title: 'Locale', mode: 'general', messages: [], createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z' },
+      { id: 'c_common', title: 'Version locale', mode: 'general', messages: [], createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z' },
+    ];
+    local.automations = [{ id: 'a_local', name: 'Auto locale', description: '', webhookUrl: 'https://exemple.test/hook', lastRunAt: null, lastStatus: null, history: [] }];
+    const remote = {
+      hasSettings: true,
+      settingsRaw: { assistantName: 'Serveur', tagline: DEFAULT_SETTINGS.tagline, ai: {}, finary: {}, notifications: {}, dashboard: {} },
+      finance: {
+        holdings: [{ id: 'h_remote', name: 'Actif serveur', symbol: '', category: 'actions' as const, quantity: 2, avgPrice: 5, currentPrice: 6, currency: 'EUR' as const, updatedAt: '2027-01-01T00:00:00.000Z' }],
+        liabilities: [],
+        transactions: [],
+        snapshots: [],
+        goals: [],
+        demoMode: false,
+      },
+      tasks: [{ id: 't_remote', title: 'Tâche serveur', priority: 'high' as const, done: false }],
+      events: [
+        { id: 'e_common', title: 'Évènement serveur', date: '2027-01-06', reminderMinutes: null },
+        { id: 'e_remote', title: 'Évènement serveur 2', date: '2027-01-07', reminderMinutes: null },
+      ],
+      conversations: [
+        { id: 'c_remote', title: 'Serveur', mode: 'general' as const, messages: [], createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z' },
+        { id: 'c_common', title: 'Version serveur', mode: 'general' as const, messages: [], createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-02-01T00:00:00.000Z' },
+      ],
+      automations: [{ id: 'a_remote', name: 'Auto serveur', description: '', webhookUrl: 'https://exemple.test/hook2', lastRunAt: null, lastStatus: null, history: [] }],
+    };
+    const merged = mergeLocalWithRemote(local, remote);
+    expect(merged.settings.assistantName).toBe('Serveur');
+    expect(merged.tasks.map((task) => task.id).sort()).toEqual(['t_local', 't_remote']);
+    expect(merged.events.map((event) => event.id).sort()).toEqual(['e_common', 'e_remote']);
+    expect(merged.events.find((event) => event.id === 'e_common')?.title).toBe('Évènement local');
+    expect(merged.finance.holdings.map((holding) => holding.id).sort()).toEqual(['h_local', 'h_remote']);
+    expect(merged.automations.map((automation) => automation.id).sort()).toEqual(['a_local', 'a_remote']);
+    expect(merged.conversations.map((conversation) => conversation.id).sort()).toEqual(['c_common', 'c_local', 'c_remote']);
+    expect(merged.conversations.find((conversation) => conversation.id === 'c_common')?.title).toBe('Version serveur');
+    // Aucune suppression : les éléments locaux et serveur sont tous présents.
+    expect(merged.conversations).toHaveLength(3);
+    expect(merged.tasks).toHaveLength(2);
+
+    const impactLocal = describeInitialChoiceImpact('local', local, remote);
+    const impactServer = describeInitialChoiceImpact('server', local, remote);
+    expect(impactLocal).toContain('côté serveur');
+    expect(impactLocal).toContain('1 conversation(s)');
+    expect(impactLocal).toContain('copie récupérable');
+    expect(impactServer).toContain('dans ce navigateur');
+    expect(impactServer).toContain('1 conversation(s)');
+    expect(impactServer).toContain('copie récupérable');
+    const backup = buildBackupPayload(local, '2027-01-02T00:00:00.000Z');
+    expect(backup.app).toBe('jarvis');
+    expect(backup.chat.conversations).toHaveLength(2);
+    expect(backup.agenda.tasks).toHaveLength(1);
+    expect(summarizeSyncSnapshot(local).conversations).toBe(2);
+    expect(summarizeRemoteData(remote).conversations).toBe(2);
+  });
+
+  test('point 4 : avertissement global pour un choix ou une confirmation en attente', () => {
+    expect(syncNeedsUserChoice('conflict')).toBe(true);
+    expect(syncNeedsUserChoice('confirm')).toBe(true);
+    expect(syncNeedsUserChoice('synced')).toBe(false);
+    expect(syncNeedsUserChoice('idle')).toBe(false);
+  });
+
+  test('point 2 : première synchro en conflit renvoie un export local, les choix et les impacts', async () => {
+    const env = installFakeBrowser(TOKEN);
+    try {
+      mock.docs.clear();
+      mock.writes = 0;
+      // Données serveur existantes.
+      const setup = await putSyncDoc('settings', 0, { ...DEFAULT_SETTINGS, assistantName: 'Serveur', ai: {} });
+      expect(setup.status).toBe(200);
+      const setupConv = await putSyncDoc('conv_c_remote', 0, { id: 'c_remote', title: 'Serveur', mode: 'general', messages: [], createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z' });
+      expect(setupConv.status).toBe(200);
+      const local = blankSnapshot();
+      local.conversations = [{ id: 'c_local', title: 'Locale', mode: 'general', messages: [], createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z' }];
+      local.tasks = [{ id: 't_local', title: 'Locale', priority: 'medium', done: false }];
+      const result = await runSync({ baseUrl: syncServer.url, snapshot: local });
+      expect(result.status).toBe('conflict');
+      expect(result.backup?.app).toBe('jarvis');
+      expect(result.backup?.chat.conversations[0].id).toBe('c_local');
+      expect(result.conflict?.local.conversations).toBe(1);
+      expect(result.conflict?.remote.conversations).toBe(1);
+      expect(result.conflict?.impactLocal).toContain('1 conversation(s)');
+      expect(result.conflict?.impactServer).toContain('dans ce navigateur');
+      // Aucune écriture n'a eu lieu avant le choix.
+      expect(mock.writes).toBe(2);
+
+      // Fusion : les deux conversations et les deux jeux de données sont conservés, paramètres serveur.
+      const merged = await runSync({ baseUrl: syncServer.url, snapshot: local, mode: 'resolve-merge' });
+      expect(merged.status).toBe('synced');
+      expect(merged.applied.settings?.assistantName).toBe('Serveur');
+      expect(merged.applied.conversations?.map((conversation) => conversation.id).sort()).toEqual(['c_local', 'c_remote']);
+      const convLocal = await fetch(`${syncServer.url}/api/sync/doc/conv_c_local`, { headers: bearer() });
+      expect(convLocal.status).toBe(200);
+      const convRemote = await fetch(`${syncServer.url}/api/sync/doc/conv_c_remote`, { headers: bearer() });
+      expect(convRemote.status).toBe(200);
+    } finally {
+      env.restore();
+    }
+  });
+
+  test('point 2 : garder cet appareil ou le serveur crée une copie récupérable locale et serveur', async () => {
+    const env = installFakeBrowser(TOKEN);
+    try {
+      for (const choice of ['local', 'server'] as const) {
+        mock.docs.clear();
+        mock.writes = 0;
+        env.localStorage.clear();
+        const setupSettings = await putSyncDoc('settings', 0, { assistantName: 'Serveur', tagline: 'Serveur', accent: 'cramoisi', customAccent: '#e11d48', density: 'comfortable', reduceMotion: false, ai: { baseUrl: DEFAULT_AI_BASE_URL, model: '', temperature: 0.4, shareFinance: true, sharePersonal: true }, finary: { backendUrl: DEFAULT_SETTINGS.finary.backendUrl }, rssProxyUrl: '', notifications: { browserEnabled: false }, dashboard: { widgets: DEFAULT_SETTINGS.dashboard.widgets } });
+        expect(setupSettings.status).toBe(200);
+        const setupConv = await putSyncDoc('conv_c_remote', 0, { id: 'c_remote', title: 'Serveur', mode: 'general', messages: [], createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z' });
+        expect(setupConv.status).toBe(200);
+        const local = blankSnapshot();
+        local.settings = { ...local.settings, assistantName: 'Local' };
+        local.tasks = [{ id: 't_local', title: 'Locale', priority: 'medium', done: false }];
+        local.conversations = [{ id: 'c_local', title: 'Locale', mode: 'general', messages: [], createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z' }];
+        const result = await runSync({ baseUrl: syncServer.url, snapshot: local, mode: choice === 'local' ? 'resolve-local' : 'resolve-server' });
+        expect(result.status).toBe('synced');
+        const backupEntry = [...mock.docs.entries()].find(([key]) => key.startsWith('agentIaSync/backup_'));
+        expect(backupEntry).toBeDefined();
+        const decrypted = decryptCompressedPayload(backupEntry![1].fields.payload.stringValue, SYNC_KEY) as { kind?: string; reason?: string; data?: Record<string, unknown> };
+        expect(decrypted.kind).toBe('jarvis-sync-backup');
+        expect(decrypted.reason).toBe(choice === 'local' ? 'resolve-local' : 'resolve-server');
+        if (choice === 'local') {
+          expect(JSON.stringify(decrypted.data)).toContain('Serveur');
+          // Copie locale de données serveur remplacées/supprimées.
+          const recovery = loadRecovery();
+          expect(Object.keys(recovery).length).toBeGreaterThan(0);
+          expect(env.localStorage.getItem('jarvis.sync.recovery.v1')).not.toBeNull();
+        } else {
+          expect(JSON.stringify(decrypted.data)).toContain('Locale');
+          const recovery = loadRecovery();
+          expect(recovery.tasks).toBeDefined();
+          expect(Object.keys(recovery).length).toBeGreaterThan(0);
+        }
+      }
+    } finally {
+      env.restore();
+    }
+  });
+
+  test('point 5 : confirmation avant de vider une catégorie ou de supprimer plus de 3 conversations', async () => {
+    const env = installFakeBrowser(TOKEN);
+    try {
+      const makeLocal = (): SyncSnapshot => {
+        const local = blankSnapshot();
+        local.tasks = [
+          { id: 't1', title: 'T1', priority: 'medium', done: false },
+          { id: 't2', title: 'T2', priority: 'medium', done: false },
+        ];
+        local.events = [{ id: 'e1', title: 'E1', date: '2027-01-10', reminderMinutes: null }];
+        local.conversations = Array.from({ length: 5 }, (_, index) => ({
+          id: `c${index + 1}`,
+          title: `Conversation ${index + 1}`,
+          mode: 'general' as const,
+          messages: [],
+          createdAt: '2027-01-01T00:00:00.000Z',
+          updatedAt: '2027-01-01T00:00:00.000Z',
+        }));
+        return local;
+      };
+      const reset = () => {
+        mock.docs.clear();
+        mock.writes = 0;
+        env.localStorage.clear();
+      };
+
+      // A. Catégorie vidée (tâches) : confirmation demandée, aucune écriture avant accord.
+      reset();
+      const local = makeLocal();
+      expect((await runSync({ baseUrl: syncServer.url, snapshot: local })).status).toBe('synced');
+      const dangerousCategory = { ...local, tasks: [] };
+      const writesBeforeCategory = mock.writes;
+      const pendingCategory = await runSync({ baseUrl: syncServer.url, snapshot: dangerousCategory });
+      expect(pendingCategory.status).toBe('confirm');
+      expect(pendingCategory.destructive?.categories.some((change) => change.id === 'tasks' && change.direction === 'upload')).toBe(true);
+      expect(pendingCategory.destructive?.summary).toContain('Tâches');
+      expect(mock.writes).toBe(writesBeforeCategory);
+      const tasksDoc = await fetch(`${syncServer.url}/api/sync/doc/tasks`, { headers: bearer() });
+      const tasksPayload = (await tasksDoc.json()) as { payload?: unknown[] };
+      expect(tasksPayload.payload?.length).toBe(2);
+      const confirmedCategory = await runSync({ baseUrl: syncServer.url, snapshot: dangerousCategory, confirmedDestructive: true });
+      expect(confirmedCategory.status).toBe('synced');
+      expect(mock.writes).toBeGreaterThan(writesBeforeCategory);
+
+      // B. 4 conversations supprimées (> 3) : confirmation demandée, aucune écriture avant accord.
+      reset();
+      const localB = makeLocal();
+      expect((await runSync({ baseUrl: syncServer.url, snapshot: localB })).status).toBe('synced');
+      const fourDeleted = { ...localB, conversations: localB.conversations.slice(0, 1) };
+      const writesBeforeConv = mock.writes;
+      const pendingConv = await runSync({ baseUrl: syncServer.url, snapshot: fourDeleted });
+      expect(pendingConv.status).toBe('confirm');
+      expect(pendingConv.destructive?.conversationDeletions).toBe(4);
+      expect(pendingConv.destructive?.summary).toContain('supprimer 4 conversation(s)');
+      expect(mock.writes).toBe(writesBeforeConv);
+      const confirmedConv = await runSync({ baseUrl: syncServer.url, snapshot: fourDeleted, confirmedDestructive: true });
+      expect(confirmedConv.status).toBe('synced');
+      expect(mock.writes).toBeGreaterThan(writesBeforeConv);
+
+      // C. 3 suppressions seulement, sans catégorie vidée : aucune confirmation.
+      reset();
+      const localC = makeLocal();
+      expect((await runSync({ baseUrl: syncServer.url, snapshot: localC })).status).toBe('synced');
+      const threeDeleted = { ...localC, conversations: localC.conversations.slice(3) };
+      const smallDeletion = await runSync({ baseUrl: syncServer.url, snapshot: threeDeleted });
+      expect(smallDeletion.status).toBe('synced');
+    } finally {
+      env.restore();
+    }
+  });
+
+  test('point 5 : vider une catégorie côté serveur (téléchargement) demande aussi confirmation', async () => {
+    const env = installFakeBrowser(TOKEN);
+    try {
+      mock.docs.clear();
+      mock.writes = 0;
+      env.localStorage.clear();
+      const local = blankSnapshot();
+      local.events = [{ id: 'e1', title: 'À garder', date: '2027-01-10', reminderMinutes: null }];
+      expect((await runSync({ baseUrl: syncServer.url, snapshot: local })).status).toBe('synced');
+      // Un autre appareil vide la catégorie agenda sur le serveur.
+      const current = await fetch(`${syncServer.url}/api/sync/doc/agenda`, { headers: bearer() });
+      const doc = (await current.json()) as { version?: number };
+      const emptied = await putSyncDoc('agenda', doc.version ?? 0, []);
+      expect(emptied.status).toBe(200);
+      const pending = await runSync({ baseUrl: syncServer.url, snapshot: local });
+      expect(pending.status).toBe('confirm');
+      expect(pending.destructive?.categories.some((change) => change.id === 'agenda' && change.direction === 'download')).toBe(true);
+      expect(pending.applied.events).toBeUndefined();
+      const confirmed = await runSync({ baseUrl: syncServer.url, snapshot: local, confirmedDestructive: true });
+      expect(confirmed.status).toBe('synced');
+      expect(confirmed.applied.events).toEqual([]);
+    } finally {
+      env.restore();
+    }
   });
 });
 
